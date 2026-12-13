@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClaudeCode.Cli;
 
@@ -13,18 +12,12 @@ internal sealed class ClaudeProvider(Route route) : Provider(route)
             text => new { type = "text", text },
             image => new { type = "image", source = new { type = "base64", media_type = image.Mime, data = image.Data } }, ct);
 
-        var schema = api.Schema;
         var body = new
         {
             model = Route.Model,
-            system = api.Instructions,
             messages = new[] { new { role = "user", content } },
             max_tokens = api.MaxOutputTokens,
-            output_config = Effort == null && schema == null ? null : new
-            {
-                effort = Effort,
-                format = schema == null ? null : new { type = "json_schema", schema }
-            }
+            output_config = Effort == null ? null : new { effort = Effort }
         };
         return await api.PostAsync("https://api.anthropic.com/v1/messages", body, Parse, ct,
             ("x-api-key", api.Key), ("anthropic-version", "2023-06-01"));
@@ -55,18 +48,16 @@ internal sealed class ClaudeProvider(Route route) : Provider(route)
         var options = new ClaudeOptions
         {
             Model = Route.Model, Effort = Effort == null ? (ClaudeEffort?)null : (ClaudeEffort)Effort,
-            SystemPrompt = request.Instructions, CliPath = Route.CliPath,
+            CliPath = Route.CliPath,
             Timeout = cli.Timeout
         };
         var client = new ClaudeClient(options);
         var parts = request.Parts.Select(p => p.ImagePath is null ? ClaudeContent.Text(p.Text!) : ClaudeContent.Image(p.ImagePath));
         try
         {
-            ClaudeResult result = request.Schema == null ? await client.QueryAsync(parts, ct)
-                : await client.QueryAsync<JsonElement>(parts, request.Schema, ct);
+            var result = await client.QueryAsync(parts, ct);
             var u = result.Usage;
-            var text = result is ClaudeResult<JsonElement> typed ? typed.Data.GetRawText() : result.Text;
-            return new(text, result.Model, Reset(result.RateLimits, cli),
+            return new(result.Text, result.Model, Reset(result.RateLimits, cli),
                 new(u.TotalInputTokens, u.OutputTokens, u.CacheReadInputTokens, (decimal)u.CostUsd),
                 Windows(result.RateLimits));
         }

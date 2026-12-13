@@ -4,13 +4,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>1.0.0-preview.1</Version>
-    <Description>Stateless IChatClient for text, images, and structured queries with automatic failover across AI providers.</Description>
+    <Description>Stateless AI client with provider failover, quota checks, and a cache per client.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.0" />
-    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.13" />
-    <PackageReference Include="JsonSchema.Net" Version="7.3.4" />
     <PackageReference Include="ClaudeCode.Cli" Version="0.3.0" />
     <None Include="../ai.json" Pack="true" PackagePath="examples/" />
     <None Include="../README.md" Pack="true" PackagePath="/" />

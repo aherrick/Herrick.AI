@@ -44,8 +44,6 @@ internal sealed class FoundryLocalProvider(Route route) : LocalServerProvider(ro
         }
 
         var messages = new List<object>();
-        if (api.Instructions != null) messages.Add(new { role = "system", content = api.Instructions });
-        if (api.Schema != null) messages.Add(new { role = "system", content = $"Return only JSON matching {api.Schema}" });
         if (!hasImages)
             messages.Add(new { role = "user", content = string.Join("\n", api.Request.Parts.Select(p => p.Text)) });
         else

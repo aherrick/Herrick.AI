@@ -9,7 +9,6 @@ static partial class Checks
     const string Key = "HERRICK_AI_OFFLINE_DUMMY";
     const string Url = "HERRICK_AI_OFFLINE_URL";
     const string Fixture = "HERRICK_AI_FIXTURE";
-    const string Schema = """{"type":"object","properties":{"color":{"type":"string"}},"required":["color"],"additionalProperties":false}""";
     const string Good = """{"status":"completed","model":"reported","output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":10,"output_tokens":4}}""";
     record House(string Color);
     sealed class Clock : TimeProvider
@@ -49,7 +48,7 @@ static partial class Checks
               "grok": { "model": "d", "enabled": false, "local": {} }
             }
             """);
-        var client = AiClient.Load(path);
+        var client = new AiClient(Settings.Load(path));
         client.CanUse = _ => false; // Never contact a provider, even with real keys in the environment.
         try { await client.QueryAsync("order"); throw new Exception("Expected preflight skips"); }
         catch (UnavailableException e)
@@ -89,7 +88,7 @@ static partial class Checks
         void Reject(string json, string name)
         {
             File.WriteAllText(path, json);
-            try { AiClient.Load(path); }
+            try { new AiClient(Settings.Load(path)); }
             catch (Exception e) when (e is JsonException or ArgumentException) { Check(true, name); return; }
             throw new Exception("Expected rejection: " + name);
         }
@@ -113,7 +112,7 @@ static partial class Checks
               "grok": { "model": "c", "local": {} }
             }
             """);
-        var ordered = AiClient.Load(path);
+        var ordered = new AiClient(Settings.Load(path));
         ordered.CanUse = _ => false;
         try { await ordered.QueryAsync("order"); throw new Exception("Expected skips"); }
         catch (UnavailableException e)
@@ -128,7 +127,7 @@ static partial class Checks
               "gemini": { "model": "b", "api": { "keyEnv": "KEY", "funding": "free" }, "local": {} }
             }
             """);
-        var modes = AiClient.Load(path);
+        var modes = new AiClient(Settings.Load(path));
         modes.CanUse = _ => false;
         try { await modes.QueryAsync("modes"); throw new Exception("Expected skips"); }
         catch (UnavailableException e)
@@ -147,10 +146,10 @@ static partial class Checks
         }));
         var stub = new Stub((_, _) => new HttpResponseMessage(HttpStatusCode.TooManyRequests));
         using var http = new HttpClient(stub);
-        var client = AiClient.Load(path, http);
+        var client = new AiClient(Settings.Load(path), http);
         var first = await client.QueryAsync("hello");
         var second = await client.QueryAsync("hello again");
-        Check(first.Data == "ok" && first.Attempts is
+        Check(first.Text == "ok" && first.Attempts is
             [{ Id: "openai-api", Status: "HTTP 429" }, { Id: "gemini-local", Status: "ok" }] &&
             second.Attempts[0].Status == "cooldown" && second.Provider == "gemini" && stub.Calls == 1,
             "One config and client handle API limits, local fallback and cooldown");
@@ -162,7 +161,7 @@ static partial class Checks
         var env = new[] { Key, Url, Fixture }.ToDictionary(x => x, Environment.GetEnvironmentVariable);
         try
         {
-            _ = AiClient.Load();
+            _ = new AiClient();
             Check(true, "Load the sample config");
             await CheckConfiguration(Path.Combine(folder.FullName, "ai.json"));
             Environment.SetEnvironmentVariable(Key, "offline");
@@ -197,7 +196,7 @@ static partial class Checks
             var log = new List<Attempt>();
             ai.Log = log.Add;
             var a = await ai.QueryAsync("one");
-            Check(a.Provider == "grok" && a.Model == "reported" && a.Data == "hello" && stub.Calls == 2,
+            Check(a.Provider == "grok" && a.Model == "reported" && a.Text == "hello" && stub.Calls == 2,
                 "Configured API order, next connection on 429, first success wins");
             Check(log.Count == 2 && log[0].Limits?[0].Remaining == "0" && a.Usage?.InputTokens == 10 && a.Limits == null, "Logs, token counts and unknown limits");
             Check((await ai.QueryAsync("two")).Attempts[0].Status == "cooldown" && first == 1, "Skip until Retry-After");
@@ -219,15 +218,15 @@ static partial class Checks
             var probe = new Stub((req, content) =>
             {
                 var json = JsonNode.Parse(content)!;
-                if (!content.Contains("AQID") || !content.Contains("color")) throw new Exception("Missing image or schema");
+                if (!content.Contains("AQID") || !content.Contains("color")) throw new Exception("Missing image or prompt");
                 switch (req.RequestUri!.Host)
                 {
                     case "api.anthropic.com":
                         Check(req.Headers.Contains("x-api-key") && (string?)json["output_config"]?["effort"] == "low", "Claude API request");
-                        return Ok("""{"stop_reason":"end_turn","content":[{"type":"text","text":"{}"}],"usage":{"input_tokens":3,"cache_read_input_tokens":5,"cache_creation_input_tokens":2}}""");
+                        return new(HttpStatusCode.ServiceUnavailable);
                     case "generativelanguage.googleapis.com":
                         Check(req.Headers.Contains("x-goog-api-key") && (string?)json["generationConfig"]?["thinkingConfig"]?["thinkingLevel"] == "LOW", "Gemini API request");
-                        return Ok("""{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"bad"}]}}],"usageMetadata":{"candidatesTokenCount":3,"thoughtsTokenCount":2}}""");
+                        return new(HttpStatusCode.ServiceUnavailable);
                     case "stub.invalid":
                         Check(req.Headers.Contains("api-key") && (string?)json["reasoning_effort"] == "low", "Foundry API request");
                         return Ok("""{"choices":[{"finish_reason":"stop","message":{"content":"{\"color\":\"red\"}"}}],"usage":{"prompt_tokens":12,"completion_tokens":4}}""");
@@ -236,17 +235,16 @@ static partial class Checks
             });
             using var testHttp = new HttpClient(probe);
             var vision = new AiClient(new() { Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Url) }, testHttp);
-            Request request = new([new(Text: "color?"), new(ImagePath: image)], Schema: Schema);
-            var house = await vision.QueryAsync<House>(request);
-            Check(house.Data.Color == "red" && house.Attempts[0].Status == "schema mismatch" &&
-                house.Attempts[1].Status == "invalid JSON", "Typed multimodal fallback on invalid results");
-            Check(house.Attempts[0].Usage is { InputTokens: 10, CachedInputTokens: 5 } &&
-                house.Attempts[1].Usage?.OutputTokens == 5 && house.Usage is { InputTokens: 12, OutputTokens: 4 },
-                "Provider-specific token counts across failed and successful responses");
+            var house = await vision.QueryAsync("color?", [image]);
+            Check(house.Text == "{\"color\":\"red\"}" && house.Provider == "azureFoundry" &&
+                house.Attempts[0].Status == "HTTP 503" && house.Attempts[1].Status == "HTTP 503",
+                "Multimodal requests fail over to the next configured provider");
+            Check(house.Usage is { InputTokens: 12, OutputTokens: 4 }, "Winning provider reports tokens");
             var local = new AiClient(new() { Gemini = Cli(), Grok = Cli(), OpenAI = Cli() }, testHttp);
-            var codex = await local.QueryAsync<House>(request);
-            Check(codex.Data.Color == "blue" && codex.Usage?.OutputTokens == 2 && codex.Attempts[1].Status == "text only",
-                "Codex sign-in check, image, schema and token reporting with simulated CLI");
+            var codex = await local.QueryAsync("color?", [image]);
+            Check(codex.Text.Contains("blue") && codex.Usage?.OutputTokens == 2 &&
+                codex.Attempts.Take(2).All(a => a.Status == "text only"),
+                "Fresh Codex CLI invocation handles images and reports tokens");
             var overrides = new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY" };
             foreach (var key in overrides)
@@ -255,12 +253,12 @@ static partial class Checks
                 Environment.SetEnvironmentVariable(key, null);
             }
             var claude = await new AiClient(new() { Claude = Cli() }, testHttp).QueryAsync("hello");
-            Check(claude.Data == "ok" && claude.Usage?.OutputTokens == 5 && claude.Limits?[0].Remaining == "75",
+            Check(claude.Text == "ok" && claude.Usage?.OutputTokens == 5 && claude.Limits?[0].Remaining == "75",
                 "ClaudeCode.Cli simulated plan window and usage");
             foreach (var settings in new[] { new Settings { Gemini = Cli() }, new Settings { Grok = Cli() } })
             {
                 var item = await new AiClient(settings, testHttp).QueryAsync("hello");
-                Check(item.Data == "ok", item.Provider + " simulated text CLI");
+                Check(item.Text == "ok", item.Provider + " simulated text CLI");
             }
             Console.WriteLine($"{passed} checks passed. No provider calls were made.");
             return 0;
@@ -349,7 +347,7 @@ static partial class Checks
         else if (args[0] == "exec")
         {
             if (!args.Contains("--ephemeral") || !args.Contains("features.memories=false")) return 9;
-            if (!input.Contains("color?") || !args.Contains("--image") || !args.Contains("--output-schema")) return 5;
+            if (!input.Contains("color?") || !args.Contains("--image") || args.Contains("--output-schema")) return 5;
             await File.WriteAllTextAsync(args[Array.IndexOf(args,"--output-last-message")+1], """{"color":"blue"}""");
             Console.WriteLine("""{"type":"turn.completed","usage":{"output_tokens":2}}""");
         }

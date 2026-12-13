@@ -1,10 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Herrick.AI.Providers;
-using Json.Schema;
-using Microsoft.Extensions.AI;
 
 namespace Herrick.AI;
 
@@ -19,7 +16,6 @@ public sealed class AiClient
     public string? LogPath => file?.PathToday;
     public string? LogError => file?.Error;
     readonly ConcurrentDictionary<string, DateTimeOffset> blocked = new();
-    public JsonSerializerOptions JsonOptions { get; set; } = JsonSerializerOptions.Web;
 
     // Optional preflight for an application's own spend ledger or account quota snapshot.
     public Func<Route, bool>? CanUse { get; set; }
@@ -30,8 +26,7 @@ public sealed class AiClient
     DateTimeOffset Now => Clock.GetUtcNow();
     DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
 
-    public static AiClient Load(string? path = null, HttpClient? http = null) =>
-        new(Settings.Load(path), http);
+    public AiClient() : this(Settings.Load()) { }
 
     public async Task<CodexUsage> GetCodexUsageAsync(bool refresh = false, CancellationToken ct = default)
     {
@@ -61,38 +56,16 @@ public sealed class AiClient
         this.http = http ?? Shared;
     }
 
-    public Task<Result<string>> QueryAsync(string prompt, CancellationToken ct = default) =>
-        QueryAsync<string>(new Request([new(Text: prompt)]), ct);
+    public Task<Result> QueryAsync(string prompt, CancellationToken ct = default) =>
+        QueryAsync(new Request([new(Text: prompt)]), ct);
 
-    public Task<Result<string>> QueryAsync(Request request, CancellationToken ct = default) =>
-        QueryAsync<string>(request, ct);
-
-    public Task<Result<string>> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
+    public Task<Result> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
         QueryAsync(new Request([new(Text: prompt), .. images.Select(path => new Part(ImagePath: path))]), ct);
 
-    public Task<Result<T>> QueryAsync<T>(string prompt, string schema, IEnumerable<string>? images = null,
-        CancellationToken ct = default) =>
-        QueryAsync<T>(new Request([new(Text: prompt), .. (images ?? []).Select(path => new Part(ImagePath: path))],
-            Schema: schema), ct);
-
-    public async Task<ChatResponse> ChatAsync(string prompt, ResponseFormat format = ResponseFormat.Text,
-        CancellationToken ct = default)
-    {
-        var request = new Request([new(Text: prompt)]) { JsonOnly = format == ResponseFormat.Json };
-        var result = await QueryAsync(request, ct);
-        return ToChatResponse(result);
-    }
-
-    internal ChatResponse ToChatResponse(Result<string> result) =>
-        ChatResponseExtensions.Create(result, JsonOptions, repair =>
-            file?.Write(result.Attempts[^1].RequestId!, "json", new { repair }));
-
-    public async Task<Result<T>> QueryAsync<T>(Request request, CancellationToken ct = default)
+    async Task<Result> QueryAsync(Request request, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var (schema, images) = Validate<T>(request);
-        if (request.JsonOnly)
-            request = request with { Instructions = (request.Instructions + "\nReturn only a JSON object.").Trim() };
+        var images = Validate(request);
         var attempts = new List<Attempt>();
         var requestId = Guid.NewGuid().ToString("N");
         foreach (var provider in providers)
@@ -143,7 +116,6 @@ public sealed class AiClient
             timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
             var token = timeout.Token;
             Reply? answer = null;
-            string? repair = null;
             try
             {
                 answer = await SendAsync(provider, request, token);
@@ -154,9 +126,10 @@ public sealed class AiClient
                 provider.RememberQuota(answer.Limits, Now, Later);
                 ct.ThrowIfCancellationRequested();
                 if (answer.Reset is { } reset) Block(id, reset);
-                var data = ReadAnswer<T>(answer.Text, schema, out repair);
-                Report(new(id, "ok", answer.Reset, answer.Usage, answer.Limits, Model: answer.Model, JsonRepair: repair));
-                return new(data, route, answer.Model ?? route.Model, attempts.ToArray()) { Text = answer.Text };
+                if (string.IsNullOrWhiteSpace(answer.Text)) throw new Miss("empty response");
+                Report(new(id, "ok", answer.Reset, answer.Usage, answer.Limits, Model: answer.Model));
+                return new Result(answer.Text, route, answer.Model ?? route.Model, attempts.ToArray(), repair =>
+                    file?.Write(requestId, "json", new { repair }));
             }
             catch (Miss error)
             {
@@ -172,9 +145,9 @@ public sealed class AiClient
                     if (quotaReset > until || until == null) until = quotaReset ?? until;
                 }
                 if (until is { } reset) Block(id, reset);
-                Report(new(id, error.Message, until, answer?.Usage, limits, Model: answer?.Model, JsonRepair: repair));
+                Report(new(id, error.Message, until, answer?.Usage, limits, Model: answer?.Model));
             }
-            catch (JsonException) { Report(new(id, "invalid JSON", null, answer?.Usage, answer?.Limits, JsonRepair: repair)); }
+            catch (JsonException) { Report(new(id, "invalid JSON", null, answer?.Usage, answer?.Limits)); }
             catch (Exception ex) when (ex is HttpRequestException or TimeoutException or
                 OperationCanceledException or System.ComponentModel.Win32Exception or IOException)
             {
@@ -255,12 +228,10 @@ public sealed class AiClient
         return await provider.QueryLocalAsync(cli, ct);
     }
 
-    static (JsonSchema? Schema, bool Images) Validate<T>(Request request)
+    static bool Validate(Request request)
     {
-        if (request.Parts.All(p => p.ImagePath == null && string.IsNullOrWhiteSpace(p.Text))
-            || typeof(T) != typeof(string) && request.Schema is null)
-            throw new ArgumentException("Provide content and a JSON schema for typed results.");
-        var schema = request.Schema is null ? null : JsonSchema.FromText(request.Schema);
+        if (request.Parts.All(p => p.ImagePath == null && string.IsNullOrWhiteSpace(p.Text)))
+            throw new ArgumentException("Provide a prompt or image.");
         var images = false;
         foreach (var part in request.Parts)
         {
@@ -271,20 +242,7 @@ public sealed class AiClient
             if (!File.Exists(path)) throw new FileNotFoundException("Missing input image", path);
             _ = ApiCall.Mime(path);
         }
-        return (schema, images);
+        return images;
     }
 
-    T ReadAnswer<T>(string text, JsonSchema? schema, out string? repair)
-    {
-        repair = null;
-        if (string.IsNullOrWhiteSpace(text)) throw new Miss("empty response");
-        if (schema is null) return (T)(object)text;
-
-        var clean = JsonRepair.Read(text);
-        repair = clean.Repair;
-        var node = JsonNode.Parse(clean.Text);
-        if (node is null || !schema.Evaluate(node).IsValid) throw new Miss("schema mismatch");
-        if (typeof(T) == typeof(string)) return (T)(object)clean.Text;
-        return node.Deserialize<T>(JsonOptions) ?? throw new Miss("null result");
-    }
 }

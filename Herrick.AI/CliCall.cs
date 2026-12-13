@@ -20,9 +20,8 @@ internal sealed class CliCall(Request request, Settings settings, TimeProvider c
 
     public string TextPrompt()
     {
-        var prompt = new StringBuilder(request.Instructions).AppendLine();
+        var prompt = new StringBuilder();
         foreach (var part in request.Parts) prompt.AppendLine(part.Text);
-        if (request.Schema != null) prompt.AppendLine("Return only JSON matching this schema.").AppendLine(request.Schema);
         return prompt.ToString();
     }
 

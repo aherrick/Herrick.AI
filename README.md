@@ -16,16 +16,15 @@ Install and sign in to the providers you want using the table below. Put this in
 
 ```csharp
 using Herrick.AI;
-using Microsoft.Extensions.AI;
 
-using IChatClient ai = new HerrickChatClient();
-var reply = await ai.GetResponseAsync("Hello!");
+var ai = new AiClient();
+var reply = await ai.QueryAsync("Hello!");
 Console.WriteLine(reply.Text);
 ```
 
 Gemini runs first. If it fails or has no allowance left, Grok runs next. Move a provider up or down in the file to change the sequence.
 
-Reuse the client. Each prompt starts fresh. Quotas and cooldowns stay cached in memory.
+Create the client once. It reads `ai.json` and keeps its quota cache and cooldowns for its lifetime. Each prompt starts fresh. A new client starts a fresh cache.
 
 ## Providers
 
@@ -60,9 +59,7 @@ For local servers, `"model": "auto"` selects an available model. Foundry require
 
 For an API, set `api.keyEnv` to the name of an environment variable holding your key. Azure Foundry also needs `api.endpointEnv` pointing to an HTTPS endpoint ending in `/openai/v1/`, and `model` set to your deployment name. Check account billing and overage settings separately.
 
-The supplied [ai.json](ai.json) keeps its enabled providers in this sequence of Gemini, Grok, Foundry Local, Codex. Move, disable or remove entries to choose your chain. The SDK stops at the first valid response.
-
-For host configuration, use a `HerrickAI:Providers` array when sequence matters. Its list order is preserved.
+The supplied [ai.json](ai.json) enables Gemini, Grok, Foundry Local, then Codex. Move, disable or remove entries to choose your chain. The SDK stops at the first valid response.
 
 ## Usage, cache and logs
 
@@ -74,25 +71,25 @@ For host configuration, use a `HerrickAI:Providers` array when sequence matters.
 
 Known exhausted connections wait until their reset. Unknown quota allows a normal attempt. A new client starts with an empty cache. Conversation history is never kept.
 
-`reply.Usage` exposes reported tokens. `reply.GetRoutingDetails()` exposes attempts, costs and remaining quota when available.
+`reply.Usage` exposes reported tokens. `reply.Attempts` lists checks, skips and outcomes. `reply.Limits` exposes remaining quota, and `reply.Usage` includes reported costs.
 
 Logs capture checks, skips, failures, successes, latency, usage and resets. They exclude prompts, answers and API keys. On Windows, find them under `%LOCALAPPDATA%\Herrick.AI\logs`. Missing usage stays unknown.
 
-To read Codex allowance without sending a prompt, use `await HerrickAI.Create().GetCodexUsageAsync()`.
+To read Codex allowance without sending a prompt, call `await ai.GetCodexUsageAsync()` on the same client.
 
-## Images, JSON and DI
+## Images and JSON
 
-| Need | Use |
-| --- | --- |
-| Image files | `await AiClient.Load().QueryAsync("Describe this.", ["photo.jpg"])` |
-| JSON output | `await HerrickAI.Create().ChatAsync("Return a house.", ResponseFormat.Json)` |
-| Read JSON | `reply.AsJson<House>()` or `reply.TryAsJson<House>(out var house)` |
-| Schema-validated output | `await ai.GetResponseAsync<House>("Describe a house.")` |
-| Dependency injection | `builder.Services.AddHerrickAI(builder.Configuration)` |
+Use the same client for every request.
 
-JSON cleanup handles fences, wrappers and common formatting errors. Conversion never sends another request. Typed schema validation can trigger failover. Images support JPEG, PNG and WebP, but the Gemini and Grok CLIs accept text only.
+```csharp
+var photo = await ai.QueryAsync("Describe this photo.", ["photo.jpg"]);
+var json = await ai.QueryAsync("Return only JSON with a house color property.");
+Console.WriteLine(json.Text);
+```
 
-V1 accepts one user prompt per call, with optional images and instructions. Tools and conversation history are unsupported. Streaming output is buffered.
+The prompt controls the response format. The SDK returns text. If you need to clean JSON fences or common formatting mistakes, call `json.AsJson()`. That helper works on the existing response and never sends another request.
+
+Images support JPEG, PNG and WebP. The Gemini and Grok CLIs accept text only, so image requests skip them.
 
 ## Run and build
 

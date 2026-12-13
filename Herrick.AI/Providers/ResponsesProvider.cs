@@ -10,19 +10,13 @@ internal abstract class ResponsesProvider(Route route, string endpoint) : Provid
         var content = await api.PartsAsync(
             text => new { type = "input_text", text },
             image => new { type = "input_image", image_url = image.Url }, ct);
-        var schema = api.Schema;
         var body = new
         {
             model = Route.Model,
-            instructions = api.Instructions,
             store = false,
             max_output_tokens = api.MaxOutputTokens,
             input = new[] { new { role = "user", content } },
-            reasoning = Effort == null ? null : new { effort = Effort },
-            text = api.Request.JsonOnly ? (object)new { format = new { type = "json_object" } } : schema == null ? null : new
-            {
-                format = new { type = "json_schema", name = "answer", strict = true, schema }
-            }
+            reasoning = Effort == null ? null : new { effort = Effort }
         };
         return await api.PostAsync(endpoint, body, Parse, ct, ("Authorization", "Bearer " + api.Key));
     }

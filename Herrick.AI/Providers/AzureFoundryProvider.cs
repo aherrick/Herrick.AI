@@ -20,20 +20,14 @@ internal sealed class AzureFoundryProvider : Provider
             text => new { type = "text", text },
             image => new { type = "image_url", image_url = new { url = image.Url } }, ct);
         var messages = new List<object>();
-        if (api.Instructions != null) messages.Add(new { role = "system", content = api.Instructions });
         messages.Add(new { role = "user", content });
 
-        var schema = api.Schema;
         var body = new
         {
             model = Route.Model,
             messages,
             max_completion_tokens = api.MaxOutputTokens,
-            reasoning_effort = Effort,
-            response_format = api.Request.JsonOnly ? (object)new { type = "json_object" } : schema == null ? null : new
-            {
-                type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
-            }
+            reasoning_effort = Effort
         };
         return await api.PostAsync(new Uri(root, "chat/completions").AbsoluteUri, body, doc => ChatCompletions.Parse(doc, Route.Model), ct, ("api-key", api.Key));
     }

@@ -15,16 +15,12 @@ internal sealed class GeminiProvider(Route route) : Provider(route)
             text => new { text },
             image => new { inlineData = new { mimeType = image.Mime, data = image.Data } }, ct);
 
-        var schema = api.Schema;
         var body = new
         {
             contents = new[] { new { role = "user", parts } },
-            systemInstruction = api.Instructions == null ? null : new { parts = new[] { new { text = api.Instructions } } },
             generationConfig = new
             {
                 maxOutputTokens = api.MaxOutputTokens,
-                responseJsonSchema = schema,
-                responseMimeType = schema != null || api.Request.JsonOnly ? "application/json" : null,
                 thinkingConfig = Effort == null ? null : new { thinkingLevel = Effort.ToUpperInvariant() }
             }
         };

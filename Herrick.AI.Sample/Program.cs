@@ -20,7 +20,7 @@ using var cancel = new CancellationTokenSource();
 Console.CancelKeyPress += (_, ev) => { ev.Cancel = true; cancel.Cancel(); };
 try
 {
-    var client = AiClient.Load();
+    var client = new AiClient();
     if (args is ["--quota"])
     {
         var usage = await client.GetCodexUsageAsync(refresh: true, ct: cancel.Token);
@@ -37,7 +37,7 @@ try
     if (args.Length > 0)
     {
         var result = await client.QueryAsync(args[0], args.Skip(1), cancel.Token);
-        Console.WriteLine(result.Data);
+        Console.WriteLine(result.Text);
         return 0;
     }
 
@@ -63,7 +63,7 @@ try
         try
         {
             var answer = await client.QueryAsync(prompt, cancel.Token);
-            Console.WriteLine($"[{answer.Provider}] {answer.Data}");
+            Console.WriteLine($"[{answer.Provider}] {answer.Text}");
         }
         catch (UnavailableException e)
         {

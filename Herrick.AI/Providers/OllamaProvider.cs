@@ -20,7 +20,6 @@ internal sealed class OllamaProvider(Route route) : LocalServerProvider(route)
         if (!IsLocal(model)) throw new Miss("Ollama cloud model disabled");
 
         var messages = new List<object>();
-        if (api.Instructions != null) messages.Add(new { role = "system", content = api.Instructions });
         var text = new List<string>();
         var images = new List<string>();
         foreach (var part in api.Request.Parts)
@@ -33,7 +32,7 @@ internal sealed class OllamaProvider(Route route) : LocalServerProvider(route)
             else text.Add(part.Text!);
         }
         messages.Add(new { role = "user", content = string.Join("\n", text), images = images.Count == 0 ? null : images });
-        var body = new { model, messages, stream = false, format = api.Request.JsonOnly ? (object)"json" : api.Schema,
+        var body = new { model, messages, stream = false,
             options = new { num_predict = api.MaxOutputTokens } };
         return await api.PostAsync(server + "/api/chat", body, doc =>
         {

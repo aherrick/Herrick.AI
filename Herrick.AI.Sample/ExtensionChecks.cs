@@ -2,65 +2,57 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Herrick.AI;
-using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 
 static partial class Checks
 {
-    static ChatResponse Response(string text) => new(new ChatMessage(ChatRole.Assistant, text));
+    static async Task<Result> Response(string text)
+    {
+        var doc = JsonNode.Parse(Good)!;
+        doc["output"]![0]!["content"]![0]!["text"] = text;
+        using var http = new HttpClient(new Stub((_, _) => Ok(doc.ToJsonString())));
+        return await new AiClient(new() { Grok = Api() }, http).QueryAsync("Return JSON.");
+    }
 
     static async Task CheckExtensions(string folder)
     {
-        var valid = """{"inside":"```json [1] ```","text":"\u263a"}""";
-        Check(Response(valid).AsJson() == valid, "Valid JSON containing Markdown stays unchanged");
-        var doubleEncoded = Response(JsonSerializer.Serialize(valid));
-        Check(doubleEncoded.AsJson() == valid && doubleEncoded.AsJson<string>() == valid,
-            "Unwrap double encoding and preserve requested string values");
-        var examples = new[]
+        var valid = """{"inside":"```json [1] ```","text":"ok"}""";
+        Check((await Response(valid)).AsJson() == valid, "Valid JSON stays unchanged");
+        var examples = new[] { "```json\n{color:'red',}\n```", "Answer: {color:'red'}",
+            "'''json\n{'color':'red'}\n'''", JsonSerializer.Serialize("{\"color\":\"red\"}") };
+        foreach (var example in examples)
+            Check(JsonSerializer.Deserialize<House>((await Response(example)).AsJson(), JsonSerializerOptions.Web)?.Color == "red",
+                "Optional cleanup handles wrappers and common JSON mistakes");
+        foreach (var bad in new[] { "", "nothing", "{bad:", "{} {}", "[}" })
         {
-            "```json\n{\"color\":\"red\"}\n```",
-            "Here you go: ```json {color:'red',} ``` Done.",
-            "\'\'\'json\n{'color':'red'}\n\'\'\'",
-            "Answer: {color: 'red'} Hope this helps.",
-            """'{"color":"red"}'""",
-            """{"color":"red""" + "\""
-        };
-        Check(examples.All(s => Response(s).AsJson<House>().Color == "red"),
-            "Fences, prose, quotes, keys, trailing commas and missing closing braces");
-        Check(Response("{items: [{text:'\\u263a'},").AsJson<JsonElement>()
-            .GetProperty("items")[0].GetProperty("text").GetString() == "\u263a", "Nested brackets and Unicode");
-        Check(new[] { "", "nothing", "{bad:", "{a:'cut", "{} {}", "[}", new string('[', 100) }
-            .All(s => !Response(s).TryAsJson<JsonElement>(out _)), "Reject incomplete, ambiguous or excessively deep data");
+            // An empty response is rejected by routing before a Result can be returned.
+            if (bad == "") continue;
+            var response = await Response(bad);
+            try { response.AsJson(); throw new Exception("Expected invalid JSON"); }
+            catch (JsonException) { Check(true, "Malformed JSON cleanup fails without another model request"); }
+        }
 
         var raw = "```json\n{color:'red',}\n```";
-        var reply = JsonSerializer.Serialize(new
+        var doc = JsonNode.Parse(Good)!;
+        doc["output"]![0]!["content"]![0]!["text"] = raw;
+        var stub = new Stub((_, body) =>
         {
-            status = "completed", model = "reported",
-            output = new[] { new { type = "message", content = new[] { new { text = raw } } } },
-            usage = new { input_tokens = 12, output_tokens = 5, cost_in_usd_ticks = 12345678 }
+            var sent = JsonNode.Parse(body)!;
+            if (sent["text"] != null || sent["response_format"] != null || sent["instructions"] != null ||
+                !body.Contains("Return JSON"))
+                throw new Exception("Prompt must control the output format");
+            return Ok(doc.ToJsonString());
         });
-        var stub = new Stub((_, _) => Ok(reply));
         using var http = new HttpClient(stub);
-        var client = new AiClient(new Settings { Grok = Api(), LogToFile = true, LogDirectory = folder }, http);
-        var response = await client.ChatAsync("private prompt", ResponseFormat.Json);
-        var details = response.GetRoutingDetails();
-        Check(response.Text == raw && details.JsonRepair == null && details.CostUsd == 0.0012345678m &&
-            response.Usage?.TotalTokenCount == 17, "ChatAsync preserves raw output, token counts and reported cost");
-        await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(() => response.AsJson<House>())));
-        Check(response.TryAsJson<House>(out var house) && house?.Color == "red" &&
-            details.JsonRepair != null && response.Text == raw && stub.Calls == 1, "Lazy shared repair is thread-safe");
+        var client = new AiClient(new() { Grok = Api(), LogToFile = true, LogDirectory = folder }, http);
+        var result = await client.QueryAsync("Return JSON with a color property.");
+        Check(result.Text == raw && result.JsonRepair == null, "QueryAsync returns the provider's original text");
+        await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(() => result.AsJson())));
+        Check(result.JsonRepair != null && result.Text == raw && stub.Calls == 1,
+            "Optional JSON cleanup is cached per response and never resubmits");
         var lines = File.ReadAllLines(client.LogPath!);
-        Check(lines.Length == 3 && lines.Select(l => JsonNode.Parse(l)!["requestId"]!.GetValue<string>()).Distinct().Count() == 1 &&
-            lines.All(l => !l.Contains("private prompt") && !l.Contains("red'") && !l.Contains("offline")) &&
-            lines[1].Contains("costUsd") && lines[2].Contains("removed wrapper"), "Log contains one repair and no request, response or key");
-        var typed = await client.QueryAsync<House>("color", Schema);
-        Check(typed.Data.Color == "red" && typed.Text == raw && typed.Attempts[0].JsonRepair != null,
-            "Schema validation runs after cleanup and retains original text");
-        using IChatClient chat = new HerrickChatClient(client);
-        var structured = await chat.GetResponseAsync<House>("color");
-        Check(structured.Result.Color == "red" && structured.GetRoutingDetails().Provider == "grok",
-            "Microsoft structured output and Herrick routing metadata");
+        Check(lines.Length == 3 && lines.Select(l => JsonNode.Parse(l)!["requestId"]!.ToString()).Distinct().Count() == 1 &&
+            lines.All(l => !l.Contains("Return JSON") && !l.Contains("color:")),
+            "Diagnostics record one cleanup and exclude prompts and answers");
 
         foreach (var config in new[] { new Settings { Gemini = Cli() }, new Settings { Grok = Cli() } })
         {
@@ -89,7 +81,6 @@ static partial class Checks
         await CheckCodexQuota(folder);
         await CheckProviderQuotas(folder);
         await CheckLocalServers();
-        await CheckRegistration();
     }
 
     static async Task CheckProviderQuotas(string folder)
@@ -183,8 +174,12 @@ static partial class Checks
 
             using var http = new HttpClient(new Stub((_, _) => Ok(Good)));
             Environment.SetEnvironmentVariable(quotaEnv, "exhausted");
+            var separate = new AiClient(new() { OpenAI = Cli() });
+            Check((await separate.GetCodexUsageAsync()).Primary?.UsedPercent == 100 &&
+                (await client.GetCodexUsageAsync()).Primary?.UsedPercent == 25,
+                "A new client gets a fresh quota while the original instance retains its cache");
             var limited = new AiClient(new() { OpenAI = Cli(), Grok = Api(), FetchQuota = true }, http);
-            // API modes run first in grouped settings. Skip the API once to inspect exhausted Codex.
+            // Keep the fallback out of this exhaustion-only check.
             limited.CanUse = r => r.Provider == "openai";
             try { await limited.QueryAsync("prompt"); throw new Exception("Expected exhausted provider"); }
             catch (UnavailableException e)
@@ -248,38 +243,20 @@ static partial class Checks
             return bodies.Count == 2 ? new(HttpStatusCode.TooManyRequests) : Ok(Good);
         });
         using var http = new HttpClient(stub);
-        using IChatClient chat = new HerrickChatClient(new AiClient(new() { OpenAI = Api(), Grok = Api() }, http));
-        var first = await chat.GetResponseAsync("My name is Andrew.", new ChatOptions { Instructions = "Answer briefly." });
-        var second = await chat.GetResponseAsync("What is my name?");
-        Check(first.ConversationId == null && second.ConversationId == null && first.ResponseId != second.ResponseId &&
-            first.GetRoutingDetails().Provider == "openai" && second.GetRoutingDetails().Provider == "grok",
-            "Each call gets a new request ID and no conversation ID, including failover");
-        Check(bodies.Count == 3 && bodies[0]["instructions"]?.ToString() == "Answer briefly." &&
-            bodies.Skip(1).All(b => b["instructions"] == null && b["previous_response_id"] == null &&
-                b["conversation"] == null && (bool?)b["store"] == false && b["input"] is JsonArray { Count: 1 } &&
-                b["input"]![0]!["content"] is JsonArray { Count: 1 } content &&
-                content[0]!["text"]!.ToString() == "What is my name?"),
-            "Only the current prompt reaches both the same provider and the fallback");
-
-        var updates = new List<ChatResponseUpdate>();
-        await foreach (var update in chat.GetStreamingResponseAsync("New prompt")) updates.Add(update);
-        Check(updates.Count > 0 && updates.All(u => u.ConversationId == null) && bodies.Count == 4 &&
-            bodies[^1]["input"]![0]!["content"]![0]!["text"]!.ToString() == "New prompt",
-            "Buffered streaming stays independent and respects cooldowns");
-
-        async Task Reject(ChatMessage[] messages, ChatOptions? options = null)
-        {
-            try { await chat.GetResponseAsync(messages, options); }
-            catch (NotSupportedException) { return; }
-            throw new Exception("Expected a stateless request validation error");
-        }
-        var user = new ChatMessage(ChatRole.User, "prompt");
-        await Reject([user, new(ChatRole.Assistant, "old reply"), user]);
-        await Reject([new(ChatRole.Assistant, "old reply"), user]);
-        await Reject([user, user]);
-        await Reject([user], new() { ConversationId = "previous" });
-        await Reject([user], new() { AllowBackgroundResponses = true });
-        Check(stub.Calls == 4, "History and conversation options are rejected before provider calls");
+        var client = new AiClient(new() { OpenAI = Api(), Grok = Api() }, http);
+        var first = await client.QueryAsync("My name is Andrew.");
+        var second = await client.QueryAsync("What is my name?");
+        Check(first.Attempts[^1].RequestId != second.Attempts[^1].RequestId &&
+            first.Provider == "openai" && second.Provider == "grok",
+            "Reusing one client sends independent requests and retains fallback state");
+        Check(bodies.Count == 3 && bodies.Skip(1).All(b =>
+            b["previous_response_id"] == null && b["conversation"] == null &&
+            (bool?)b["store"] == false && b["input"] is JsonArray { Count: 1 } &&
+            b["input"]![0]!["content"]![0]!["text"]!.ToString() == "What is my name?"),
+            "Only the current prompt reaches the first provider and its fallback");
+        Check(typeof(AiClient).GetMethods().Where(m => m.Name == "QueryAsync")
+            .All(m => !m.IsGenericMethod && m.GetParameters()[0].ParameterType == typeof(string)),
+            "Public requests use one client, a prompt and optional images");
     }
 
     static async Task CheckLocalServers()
@@ -292,7 +269,7 @@ static partial class Checks
             {
                 case "/api/tags": return Ok("""{"models":[{"name":"skip-cloud"},{"name":"on-device"}]}""");
                 case "/api/chat":
-                    Check(body.Contains("on-device") && body.Contains("format"), "Ollama selects installed model and sends schema");
+                    Check(body.Contains("on-device") && !body.Contains("format"), "Ollama selects an installed model and forwards the prompt");
                     return Ok("""{"model":"on-device","done":true,"message":{"content":"{\"color\":\"blue\"}"},"prompt_eval_count":24,"eval_count":6}""");
                 case "/openai/loadedmodels": return Ok("""["local-phi"]""");
                 case "/v1/chat/completions":
@@ -303,14 +280,14 @@ static partial class Checks
         });
         using var http = new HttpClient(stub);
         var ollama = new AiClient(new() { Ollama = new("auto", Local: new()) }, http);
-        var typed = await ollama.QueryAsync<House>("color", Schema);
-        Check(typed.Data.Color == "blue" && typed.Usage?.TotalTokens == 30, "Ollama structured result and usage");
+        var typed = await ollama.QueryAsync("Return JSON with a color.");
+        Check(typed.Text.Contains("blue") && typed.Usage?.TotalTokens == 30, "Ollama text result and usage");
         var foundry = new AiClient(new()
         {
             FoundryLocal = new("auto", Local: new(Endpoint: "http://127.0.0.1:54321/v1"))
         }, http);
         var result = await foundry.QueryAsync("hello");
-        Check(result.Data == "hello" && result.Model == "local-phi" && result.Provider == "foundryLocal", "Foundry Local inference");
+        Check(result.Text == "hello" && result.Model == "local-phi" && result.Provider == "foundryLocal", "Foundry Local inference");
         var discovered = new AiClient(new()
         {
             FoundryLocal = new("auto", Local: new(CliPath: Environment.ProcessPath))
@@ -326,42 +303,4 @@ static partial class Checks
         catch (ArgumentException) { Check(true, "Local model endpoints must use loopback"); }
     }
 
-    static async Task CheckRegistration()
-    {
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["HerrickAI:Providers:0:Type"] = "GrokBuild",
-            ["HerrickAI:Providers:0:CliPath"] = Environment.ProcessPath,
-            ["HerrickAI:Providers:0:Effort"] = "low",
-            ["HerrickAI:Providers:0:Model"] = "test-model",
-            ["HerrickAI:Providers:1:Type"] = "GrokBuild",
-            ["HerrickAI:Providers:1:Model"] = "test-model",
-            ["HerrickAI:Providers:1:CliPath"] = Environment.ProcessPath,
-            ["HerrickAI:Providers:1:Effort"] = "low",
-            ["HerrickAI:Providers:1:Id"] = "second"
-        }).Build();
-        using var services = new ServiceCollection().AddHerrickAI(config).BuildServiceProvider();
-        var client = services.GetRequiredService<IChatClient>();
-        var first = await client.GetResponseAsync("hello");
-        Check(first.Text == "ok" && first.GetRoutingDetails().Attempts[0].Id == "grok-local",
-            "DI registers IChatClient from ordered configuration");
-        config["HerrickAI:Providers:0:Enabled"] = "false";
-        config.Reload();
-        var next = await client.GetResponseAsync("hello");
-        Check(next.GetRoutingDetails().Attempts[0].Id == "second", "Configuration reload and multiple instances");
-        config["HerrickAI:Providers:1:Type"] = "invalid";
-        config.Reload();
-        Check(((HerrickChatClient)client).ReloadError != null &&
-            (await client.GetResponseAsync("hello")).Text == "ok", "Invalid reload retains the last working configuration");
-
-        var grouped = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["HerrickAI:Gemini:Model"] = "test-model",
-            ["HerrickAI:Gemini:Effort"] = "low",
-            ["HerrickAI:Gemini:Local:CliPath"] = Environment.ProcessPath
-        }).Build();
-        using var direct = HerrickAI.Create(grouped);
-        Check((await direct.GetResponseAsync("hello")).GetRoutingDetails().Provider == "gemini",
-            "Grouped provider settings work through IConfiguration");
-    }
 }

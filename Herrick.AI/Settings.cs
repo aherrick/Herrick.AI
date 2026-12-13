@@ -60,28 +60,15 @@ public sealed class Settings
         return provider;
     }
 
-    readonly List<Route> instances = [];
-
-    internal void AddInstance(string name, ProviderSettings provider, string? id, string? endpoint)
-    {
-        var route = provider.Expand(name).Single();
-        var index = instances.Count(r => r.Provider == name && r.Mode == route.Mode);
-        id ??= index == 0 ? route.Id : $"{route.Id}-{index + 1}";
-        if (string.IsNullOrWhiteSpace(id) || instances.Any(r => r.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
-            throw new ArgumentException("Missing or duplicate provider ID.");
-        instances.Add(route with { InstanceId = id, Endpoint = endpoint });
-    }
-
-    internal IEnumerable<string> KeyVariables => providers.Values.Select(p => p.Api?.KeyEnv)
-        .Concat(instances.Select(r => r.KeyEnv)).OfType<string>();
+    internal IEnumerable<string> KeyVariables => providers.Values.Select(p => p.Api?.KeyEnv).OfType<string>();
 
     internal IEnumerable<Route> GetRoutes()
     {
-        if (providers.Count == 0 && instances.Count == 0 || TimeoutSeconds is < 1 or > 86400
+        if (providers.Count == 0 || TimeoutSeconds is < 1 or > 86400
             || CooldownSeconds is < 1 or > 31536000 || MaxOutputTokens < 1)
             throw new ArgumentException("Check providers, timeout, cooldown and token limit.");
 
-        IEnumerable<Route> routes = instances.Count != 0 ? instances : providers.SelectMany(pair =>
+        IEnumerable<Route> routes = providers.SelectMany(pair =>
             pair.Value.Expand(pair.Key).OrderBy(r => localFirst.Contains(pair.Key) ? r.Mode == "api" : r.Mode == "local"));
         foreach (var route in routes)
         {
