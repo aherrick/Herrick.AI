@@ -1,0 +1,4 @@
+<Solution>
+    <Project Path="Herrick.AI/Herrick.AI.csproj" />
+    <Project Path="Herrick.AI.Sample/Herrick.AI.Sample.csproj" />
+</Solution>

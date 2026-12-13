@@ -1,0 +1,26 @@
+# Build output and packages
+**/bin/
+**/obj/
+artifacts/
+*.nupkg
+*.snupkg
+
+# Local IDE settings
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.sln.docstates
+
+# Local configuration and credentials
+*.local.json
+.env
+.env.*
+!.env.example
+
+# Logs and test output
+logs/
+*.log
+TestResults/
+coverage/
