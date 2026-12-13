@@ -1,6 +1,6 @@
 # Herrick.AI
 
-One .NET 10 client. Your configured providers, tried in order. Automatic failover.
+One .NET 10 client. Providers tried from top to bottom in your JSON. Automatic failover.
 
 ## Quick start
 
@@ -9,8 +9,8 @@ Install and sign in to the providers you want using the table below. Put this in
 ```json
 {
   "logToFile": true,
-  "gemini": { "model": "gemini-4-hydrogen-low", "local": { "order": 0 } },
-  "grok": { "model": "grok-4.7", "local": { "order": 1 } }
+  "gemini": { "model": "gemini-4-hydrogen-low", "local": {} },
+  "grok": { "model": "grok-4.7", "local": {} }
 }
 ```
 
@@ -23,23 +23,26 @@ var reply = await ai.GetResponseAsync("Hello!");
 Console.WriteLine(reply.Text);
 ```
 
+Gemini runs first. If it fails or has no allowance left, Grok runs next. Move a provider up or down in the file to change the sequence.
+
 Reuse the client. Each prompt starts fresh. Quotas and cooldowns stay cached in memory.
 
 ## Providers
 
 Install commands are for PowerShell. Reopen your terminal after installation.
 
-| Provider key | Install | Sign in or load a model | API mode |
-| --- | --- | --- | --- | --- |
-| `gemini` | `winget install Google.AntigravityCLI` | Run `agy` and sign in with Google | Yes |
-| `grok` | `winget install xAI.GrokBuild` | `grok login` | Yes |
-| `openai` | `winget install OpenAI.Codex` | `codex login`, choose ChatGPT | Yes |
-| `claude` | `winget install Anthropic.ClaudeCode` | `claude auth login` | Yes |
-| `foundryLocal` | `winget install Microsoft.FoundryLocal` | `foundry run qwen2.5-0.5b` | No |
-| `ollama` | `winget install -e --id Ollama.Ollama` | `ollama run <model>` | No |
-| `azureFoundry` | No CLI needed | Configure your Azure deployment | Yes |
+| Provider | Install in PowerShell | Sign in or load |
+| --- | --- | --- |
+| Gemini | `winget install Google.AntigravityCLI` | `agy`, then Google sign-in |
+| Grok | `winget install xAI.GrokBuild` | `grok login` |
+| OpenAI / Codex | `winget install OpenAI.Codex` | `codex login`, then ChatGPT |
+| Claude | `winget install Anthropic.ClaudeCode` | `claude auth login` |
+| Foundry Local | `winget install Microsoft.FoundryLocal` | `foundry run qwen2.5-0.5b` |
+| Ollama | `winget install -e --id Ollama.Ollama` | `ollama run <model>` |
 
 `local` runs a CLI or local model server. Gemini, Grok, Codex and Claude CLIs send prompts to the cloud. Foundry Local and Ollama run local models.
+
+Cloud APIs use the `gemini`, `grok`, `openai`, `claude` or `azureFoundry` configuration key and need an API key. Azure Foundry is separate from Foundry Local.
 
 For local servers, `"model": "auto"` selects an available model. Foundry requires a loaded model. Ollama defaults to `http://localhost:11434`.
 
@@ -49,7 +52,7 @@ For local servers, `"model": "auto"` selects an available model. Foundry require
 | --- | --- |
 | `local` / `api` | Configure either or both inside one provider object |
 | `enabled: false` | Disable that provider or mode. Omitted providers and modes are never tried. |
-| `order` | Lowest first. Ties follow provider order in `ai.json`. |
+| Position in JSON | Top to bottom, including `local` and `api` within each provider. No priority numbers. |
 | `model` / `effort` | Provider settings, optionally overridden inside a mode |
 | `fetchQuota` | Enabled by default. Checks supported quotas before sending. |
 | `logToFile` | Write diagnostics to a daily text file |
@@ -57,7 +60,9 @@ For local servers, `"model": "auto"` selects an available model. Foundry require
 
 For an API, set `api.keyEnv` to the name of an environment variable holding your key. Azure Foundry also needs `api.endpointEnv` pointing to an HTTPS endpoint ending in `/openai/v1/`, and `model` set to your deployment name. Check account billing and overage settings separately.
 
-The supplied [ai.json](ai.json) includes every provider. It currently enables Gemini, Grok, Foundry Local, then Codex. Edit or remove entries to choose your own chain. The SDK stops at the first valid response.
+The supplied [ai.json](ai.json) keeps its enabled providers in this sequence of Gemini, Grok, Foundry Local, Codex. Move, disable or remove entries to choose your chain. The SDK stops at the first valid response.
+
+For host configuration, use a `HerrickAI:Providers` array when sequence matters. Its list order is preserved.
 
 ## Usage, cache and logs
 

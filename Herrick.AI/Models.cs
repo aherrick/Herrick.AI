@@ -5,7 +5,7 @@ namespace Herrick.AI;
 public enum ResponseFormat { Text, Json }
 
 public sealed record Route(string Provider, string Mode, string Model, string Effort,
-    string Funding, int Order, string? KeyEnv = null, string? EndpointEnv = null, string? CliPath = null,
+    string Funding, string? KeyEnv = null, string? EndpointEnv = null, string? CliPath = null,
     bool Enabled = true, bool OverageBlocked = false, string? Endpoint = null)
 {
     internal string? InstanceId { get; init; }

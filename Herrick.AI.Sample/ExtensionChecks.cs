@@ -71,7 +71,7 @@ static partial class Checks
         }
         var ordered = new AiClient(new()
         {
-            Gemini = Cli(), Grok = Cli(), FoundryLocal = new("auto", Local: new(Order: 1)),
+            Gemini = Cli(), Grok = Cli(), FoundryLocal = new("auto", Local: new()),
             OpenAI = new("test-model", Local: new(Enabled: false)),
             Ollama = new("auto", Local: new(Enabled: false))
         }) { CanUse = _ => false };
@@ -107,8 +107,8 @@ static partial class Checks
                 Environment.SetEnvironmentVariable(names[0], "exhausted");
                 var clock = new Clock();
                 var settings = name == "gemini" ? new Settings { Gemini = Cli(),
-                    Ollama = new("on-device", Local: new(Order: 1)) } :
-                    new Settings { Grok = Cli(), Ollama = new("on-device", Local: new(Order: 1)) };
+                    Ollama = new("on-device", Local: new()) } :
+                    new Settings { Grok = Cli(), Ollama = new("on-device", Local: new()) };
                 var client = new AiClient(settings, http) { Clock = clock };
                 var started = new List<string>();
                 client.OnAttemptStarting = r => started.Add(r.Id);

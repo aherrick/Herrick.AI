@@ -43,9 +43,9 @@ static partial class Checks
     {
         File.WriteAllText(path, """
             {
-              "gemini": { "model": "a", "api": { "keyEnv": "KEY", "funding": "free" }, "local": { "order": 3 } },
-              "claude": { "model": "b", "api": { "keyEnv": "KEY", "funding": "credits" }, "local": { "order": 1 } },
-              "openai": { "model": "c", "api": { "keyEnv": "KEY" }, "local": { "order": 2 } },
+              "gemini": { "model": "a", "api": { "keyEnv": "KEY", "funding": "free" }, "local": {} },
+              "claude": { "model": "b", "api": { "keyEnv": "KEY", "funding": "credits" }, "local": {} },
+              "openai": { "model": "c", "api": { "keyEnv": "KEY" }, "local": {} },
               "grok": { "model": "d", "enabled": false, "local": {} }
             }
             """);
@@ -55,9 +55,9 @@ static partial class Checks
         catch (UnavailableException e)
         {
             Check(e.Attempts.Select(a => a.Id).SequenceEqual(new[] {
-                "gemini-api", "claude-api", "openai-api",
-                "claude-local", "openai-local", "gemini-local" }),
-                "Provider order, local order and disabled providers");
+                "gemini-api", "gemini-local", "claude-api",
+                "claude-local", "openai-api", "openai-local" }),
+                "Providers follow their JSON position and disabled providers are skipped");
             Check(e.Attempts.Count(a => a.Status == "billing disabled") == 2,
                 "Default spending policy skips credit and metered APIs");
         }
@@ -104,12 +104,13 @@ static partial class Checks
             "Reject route arrays");
         Reject("""{"gemini":{"model":"a","local":{}},"routes":[]}""", "Reject route arrays alongside providers");
         Reject("""{"routing":"random","gemini":{"model":"a","local":{}}}""", "Reject removed routing strategies");
+        Reject("""{"gemini":{"model":"a","local":{"order":1}}}""", "Reject removed numeric priorities");
 
         File.WriteAllText(path, """
             {
-              "gemini": { "model": "a", "local": { "order": 0 } },
-              "openai": { "model": "b", "api": { "keyEnv": "KEY", "order": 2 } },
-              "grok": { "model": "c", "local": { "order": 1 } }
+              "gemini": { "model": "a", "local": {} },
+              "openai": { "model": "b", "api": { "keyEnv": "KEY" } },
+              "grok": { "model": "c", "local": {} }
             }
             """);
         var ordered = AiClient.Load(path);
@@ -117,8 +118,23 @@ static partial class Checks
         try { await ordered.QueryAsync("order"); throw new Exception("Expected skips"); }
         catch (UnavailableException e)
         {
-            Check(e.Attempts.Select(a => a.Id).SequenceEqual(["gemini-local", "grok-local", "openai-api"]),
-                "Configured order applies across both CLI and API connections");
+            Check(e.Attempts.Select(a => a.Id).SequenceEqual(["gemini-local", "openai-api", "grok-local"]),
+                "Top-to-bottom JSON order applies across CLI and API connections");
+        }
+
+        File.WriteAllText(path, """
+            {
+              "grok": { "model": "a", "local": {}, "api": { "keyEnv": "KEY", "funding": "free" } },
+              "gemini": { "model": "b", "api": { "keyEnv": "KEY", "funding": "free" }, "local": {} }
+            }
+            """);
+        var modes = AiClient.Load(path);
+        modes.CanUse = _ => false;
+        try { await modes.QueryAsync("modes"); throw new Exception("Expected skips"); }
+        catch (UnavailableException e)
+        {
+            Check(e.Attempts.Select(a => a.Id).SequenceEqual(["grok-local", "grok-api", "gemini-api", "gemini-local"]),
+                "Moving providers and modes in JSON changes their attempt sequence");
         }
     }
 
@@ -176,7 +192,7 @@ static partial class Checks
             using var http = new HttpClient(stub);
             var ai = new AiClient(new()
             {
-                OpenAI = Api() with { Local = Cli().Local! with { Order = 1 } }, Grok = Api()
+                OpenAI = Api(), Grok = Api()
             }, http) { Clock = clock };
             var log = new List<Attempt>();
             ai.Log = log.Add;
