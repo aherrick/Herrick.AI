@@ -21,6 +21,7 @@ internal sealed class GrokProvider(Route route) : ResponsesProvider(route, "http
         await File.WriteAllTextAsync(file, cli.TextPrompt(), ct);
         List<string> args = ["--no-memory", "--model", Route.Model];
         if (Effort != null) args.AddRange(["--effort", Effort]);
+        if (cli.Request.Schema != null) args.AddRange(["--json-schema", cli.Request.Schema]);
         args.AddRange(["--prompt-file", file, "--output-format", "json", "--max-turns", "1", "--tools", "read_file", "--deny", "Read(*)"]);
         var run = await cli.RunAsync(Route.CliPath ?? "grok", args, "", ct);
         var doc = JsonNode.Parse(run.Out) as JsonObject ?? throw new Miss("unexpected Grok response");

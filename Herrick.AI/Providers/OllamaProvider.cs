@@ -32,7 +32,7 @@ internal sealed class OllamaProvider(Route route) : LocalServerProvider(route)
             else text.Add(part.Text!);
         }
         messages.Add(new { role = "user", content = string.Join("\n", text), images = images.Count == 0 ? null : images });
-        var body = new { model, messages, stream = false,
+        var body = new { model, messages, stream = false, format = api.Schema,
             options = new { num_predict = api.MaxOutputTokens } };
         return await api.PostAsync(server + "/api/chat", body, doc =>
         {

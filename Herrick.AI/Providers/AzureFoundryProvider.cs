@@ -27,7 +27,11 @@ internal sealed class AzureFoundryProvider : Provider
             model = Route.Model,
             messages,
             max_completion_tokens = api.MaxOutputTokens,
-            reasoning_effort = Effort
+            reasoning_effort = Effort,
+            response_format = api.Schema is not { } schema ? null : new
+            {
+                type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
+            }
         };
         return await api.PostAsync(new Uri(root, "chat/completions").AbsoluteUri, body, doc => ChatCompletions.Parse(doc, Route.Model), ct, ("api-key", api.Key));
     }

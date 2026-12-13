@@ -10,7 +10,7 @@ static partial class Checks
         var doc = JsonNode.Parse(Good)!;
         doc["output"]![0]!["content"]![0]!["text"] = text;
         using var http = new HttpClient(new Stub((_, _) => Ok(doc.ToJsonString())));
-        return await new AiClient(new() { Grok = Api() }, http).QueryAsync("Return JSON.");
+        return await new HerrickAI(new() { Grok = Api() }, http).QueryAsync("Return JSON.");
     }
 
     static async Task CheckExtensions(string folder)
@@ -43,7 +43,7 @@ static partial class Checks
             return Ok(doc.ToJsonString());
         });
         using var http = new HttpClient(stub);
-        var client = new AiClient(new() { Grok = Api(), LogToFile = true, LogDirectory = folder }, http);
+        var client = new HerrickAI(new() { Grok = Api(), LogToFile = true, LogDirectory = folder }, http);
         var result = await client.QueryAsync("Return JSON with a color property.");
         Check(result.Text == raw && result.JsonRepair == null, "QueryAsync returns the provider's original text");
         await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(() => result.AsJson())));
@@ -56,12 +56,12 @@ static partial class Checks
 
         foreach (var config in new[] { new Settings { Gemini = Cli() }, new Settings { Grok = Cli() } })
         {
-            var cli = new AiClient(config) { FetchQuota = true };
+            var cli = new HerrickAI(config) { FetchQuota = true };
             var answer = await cli.QueryAsync("hello");
             Check(answer.Usage?.TotalTokens == 15 && answer.Limits?[0].Remaining == (answer.Provider == "gemini" ? "80" : "75"),
                 answer.Provider + " CLI token counts and plan quota");
         }
-        var ordered = new AiClient(new()
+        var ordered = new HerrickAI(new()
         {
             Gemini = Cli(), Grok = Cli(), FoundryLocal = new("auto", Local: new()),
             OpenAI = new("test-model", Local: new(Enabled: false)),
@@ -77,6 +77,7 @@ static partial class Checks
             }
         }
 
+        await CheckTypedRequests();
         await CheckStatelessCalls();
         await CheckCodexQuota(folder);
         await CheckProviderQuotas(folder);
@@ -100,7 +101,7 @@ static partial class Checks
                 var settings = name == "gemini" ? new Settings { Gemini = Cli(),
                     Ollama = new("on-device", Local: new()) } :
                     new Settings { Grok = Cli(), Ollama = new("on-device", Local: new()) };
-                var client = new AiClient(settings, http) { Clock = clock };
+                var client = new HerrickAI(settings, http) { Clock = clock };
                 var started = new List<string>();
                 client.OnAttemptStarting = r => started.Add(r.Id);
                 var first = await client.QueryAsync("hello");
@@ -117,12 +118,12 @@ static partial class Checks
                     name + " rechecks after reset, refreshes after inference and caches between calls");
 
                 Environment.SetEnvironmentVariable(names[0], "unavailable");
-                var unknown = await new AiClient(settings, http).QueryAsync("hello");
+                var unknown = await new HerrickAI(settings, http).QueryAsync("hello");
                 Check(unknown.Provider == name, name + " attempts normally when the quota query fails");
             }
 
             Environment.SetEnvironmentVariable(names[0], "overage");
-            var creditResult = await new AiClient(new() { Grok = Cli() }).QueryAsync("hello");
+            var creditResult = await new HerrickAI(new() { Grok = Cli() }).QueryAsync("hello");
             Check(creditResult.Provider == "grok", "Grok allowance exhaustion permits reported paid overage");
             Environment.SetEnvironmentVariable(names[0], null);
             var apiClock = new Clock();
@@ -137,7 +138,7 @@ static partial class Checks
                 return response;
             });
             using var apiHttp = new HttpClient(apiStub);
-            var api = new AiClient(new() { OpenAI = Api(), Grok = Api() }, apiHttp) { Clock = apiClock };
+            var api = new HerrickAI(new() { OpenAI = Api(), Grok = Api() }, apiHttp) { Clock = apiClock };
             await api.QueryAsync("first");
             var limited = await api.QueryAsync("second");
             Check(limited.Provider == "grok" && limited.Attempts[0] is { Skipped: true, Status: "allowance exhausted" } &&
@@ -157,7 +158,7 @@ static partial class Checks
         try
         {
             Environment.SetEnvironmentVariable(quotaEnv, null);
-            var client = new AiClient(new() { OpenAI = Cli() });
+            var client = new HerrickAI(new() { OpenAI = Cli() });
             var first = await client.GetCodexUsageAsync();
             var cached = await client.GetCodexUsageAsync();
             var fresh = await client.GetCodexUsageAsync(refresh: true);
@@ -174,11 +175,11 @@ static partial class Checks
 
             using var http = new HttpClient(new Stub((_, _) => Ok(Good)));
             Environment.SetEnvironmentVariable(quotaEnv, "exhausted");
-            var separate = new AiClient(new() { OpenAI = Cli() });
+            var separate = new HerrickAI(new() { OpenAI = Cli() });
             Check((await separate.GetCodexUsageAsync()).Primary?.UsedPercent == 100 &&
                 (await client.GetCodexUsageAsync()).Primary?.UsedPercent == 25,
                 "A new client gets a fresh quota while the original instance retains its cache");
-            var limited = new AiClient(new() { OpenAI = Cli(), Grok = Api(), FetchQuota = true }, http);
+            var limited = new HerrickAI(new() { OpenAI = Cli(), Grok = Api(), FetchQuota = true }, http);
             // Keep the fallback out of this exhaustion-only check.
             limited.CanUse = r => r.Provider == "openai";
             try { await limited.QueryAsync("prompt"); throw new Exception("Expected exhausted provider"); }
@@ -196,7 +197,7 @@ static partial class Checks
                 "Known Codex exhaustion uses operational cooldowns");
 
             var started = new List<string>();
-            var fallback = new AiClient(new()
+            var fallback = new HerrickAI(new()
             {
                 OpenAI = Cli(), Grok = Cli(), LogToFile = true,
                 LogDirectory = Path.Combine(folder, "quota-preflight")
@@ -216,7 +217,7 @@ static partial class Checks
                 "Quota and skip are logged before fallback with the same request ID");
 
             Environment.SetEnvironmentVariable(quotaEnv, "unavailable");
-            var unknown = new AiClient(new() { OpenAI = Cli(), Grok = Cli() });
+            var unknown = new HerrickAI(new() { OpenAI = Cli(), Grok = Cli() });
             var unknownStarted = new List<string>();
             unknown.OnAttemptStarting = r => unknownStarted.Add(r.Id);
             var unknownResult = await unknown.QueryAsync("prompt");
@@ -224,7 +225,7 @@ static partial class Checks
                 "Unavailable quota allows normal attempts and failure still falls back");
 
             Environment.SetEnvironmentVariable(quotaEnv, "credits");
-            var creditClient = new AiClient(new() { OpenAI = Cli(), FetchQuota = true });
+            var creditClient = new HerrickAI(new() { OpenAI = Cli(), FetchQuota = true });
             // The mock exec rejects text-only inference. Reaching it proves quota preflight allowed credits.
             var tried = false;
             creditClient.OnAttemptStarting = _ => tried = true;
@@ -243,7 +244,7 @@ static partial class Checks
             return bodies.Count == 2 ? new(HttpStatusCode.TooManyRequests) : Ok(Good);
         });
         using var http = new HttpClient(stub);
-        var client = new AiClient(new() { OpenAI = Api(), Grok = Api() }, http);
+        var client = new HerrickAI(new() { OpenAI = Api(), Grok = Api() }, http);
         var first = await client.QueryAsync("My name is Andrew.");
         var second = await client.QueryAsync("What is my name?");
         Check(first.Attempts[^1].RequestId != second.Attempts[^1].RequestId &&
@@ -254,8 +255,8 @@ static partial class Checks
             (bool?)b["store"] == false && b["input"] is JsonArray { Count: 1 } &&
             b["input"]![0]!["content"]![0]!["text"]!.ToString() == "What is my name?"),
             "Only the current prompt reaches the first provider and its fallback");
-        Check(typeof(AiClient).GetMethods().Where(m => m.Name == "QueryAsync")
-            .All(m => !m.IsGenericMethod && m.GetParameters()[0].ParameterType == typeof(string)),
+        Check(typeof(HerrickAI).GetMethods().Where(m => m.Name == "QueryAsync")
+            .All(m => m.GetParameters()[0].ParameterType == typeof(string)),
             "Public requests use one client, a prompt and optional images");
     }
 
@@ -279,16 +280,16 @@ static partial class Checks
             }
         });
         using var http = new HttpClient(stub);
-        var ollama = new AiClient(new() { Ollama = new("auto", Local: new()) }, http);
+        var ollama = new HerrickAI(new() { Ollama = new("auto", Local: new()) }, http);
         var typed = await ollama.QueryAsync("Return JSON with a color.");
         Check(typed.Text.Contains("blue") && typed.Usage?.TotalTokens == 30, "Ollama text result and usage");
-        var foundry = new AiClient(new()
+        var foundry = new HerrickAI(new()
         {
             FoundryLocal = new("auto", Local: new(Endpoint: "http://127.0.0.1:54321/v1"))
         }, http);
         var result = await foundry.QueryAsync("hello");
         Check(result.Text == "hello" && result.Model == "local-phi" && result.Provider == "foundryLocal", "Foundry Local inference");
-        var discovered = new AiClient(new()
+        var discovered = new HerrickAI(new()
         {
             FoundryLocal = new("auto", Local: new(CliPath: Environment.ProcessPath))
         }, http);
@@ -297,7 +298,7 @@ static partial class Checks
             "Foundry CLI discovery skips embedding models and reports the loaded chat model");
         try
         {
-            _ = new AiClient(new() { Ollama = new("test", Local: new(Endpoint: "https://remote.invalid")) }, http);
+            _ = new HerrickAI(new() { Ollama = new("test", Local: new(Endpoint: "https://remote.invalid")) }, http);
             throw new Exception("Unexpected remote endpoint");
         }
         catch (ArgumentException) { Check(true, "Local model endpoints must use loopback"); }

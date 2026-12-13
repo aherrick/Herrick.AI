@@ -17,6 +17,7 @@ internal sealed class ApiCall(HttpClient http, Request request, string key, Sett
 
     public string Key => key;
     public int MaxOutputTokens => settings.MaxOutputTokens;
+    public JsonNode? Schema => request.Schema == null ? null : JsonNode.Parse(request.Schema);
 
     public static string Mime(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {

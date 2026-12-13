@@ -17,7 +17,7 @@ Install and sign in to the providers you want using the table below. Put this in
 ```csharp
 using Herrick.AI;
 
-var ai = new AiClient();
+var ai = new HerrickAI();
 var reply = await ai.QueryAsync("Hello!");
 Console.WriteLine(reply.Text);
 ```
@@ -77,17 +77,22 @@ Logs capture checks, skips, failures, successes, latency, usage and resets. They
 
 To read Codex allowance without sending a prompt, call `await ai.GetCodexUsageAsync()` on the same client.
 
-## Images and JSON
+## Typed responses and images
 
-Use the same client for every request.
+Use `QueryAsync<T>` to get a C# object from the same client.
 
 ```csharp
-var photo = await ai.QueryAsync("Describe this photo.", ["photo.jpg"]);
-var json = await ai.QueryAsync("Return only JSON with a house color property.");
-Console.WriteLine(json.Text);
+var house = await ai.QueryAsync<House>("Describe a red house.");
+Console.WriteLine(house.Data.Color);
+
+record House(string Color);
 ```
 
-The prompt controls the response format. The SDK returns text. If you need to clean JSON fences or common formatting mistakes, call `json.AsJson()`. That helper works on the existing response and never sends another request.
+The SDK generates a JSON schema from `House`, sends it through the provider's schema option where supported, and validates and deserializes the response. JSON wrappers and common formatting mistakes are cleaned up. Invalid responses fall through to the next configured provider. Foundry Local receives the schema as an instruction and its result is validated in the SDK. Model support for native schemas varies.
+
+Plain `QueryAsync("...")` returns text without imposing JSON. Ask for JSON in your prompt if you want it as text. `reply.AsJson()` optionally cleans that existing response without sending another request.
+
+To attach images, use `await ai.QueryAsync<House>("Describe this house.", ["photo.jpg"])` or the plain `QueryAsync` overload.
 
 Images support JPEG, PNG and WebP. The Gemini and Grok CLIs accept text only, so image requests skip them.
 

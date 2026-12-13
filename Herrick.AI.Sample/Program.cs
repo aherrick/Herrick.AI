@@ -20,7 +20,7 @@ using var cancel = new CancellationTokenSource();
 Console.CancelKeyPress += (_, ev) => { ev.Cancel = true; cancel.Cancel(); };
 try
 {
-    var client = new AiClient();
+    var client = new HerrickAI();
     if (args is ["--quota"])
     {
         var usage = await client.GetCodexUsageAsync(refresh: true, ct: cancel.Token);

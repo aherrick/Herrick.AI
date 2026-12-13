@@ -5,7 +5,7 @@ using Herrick.AI.Providers;
 
 namespace Herrick.AI;
 
-public sealed class AiClient
+public sealed class HerrickAI
 {
     static readonly HttpClient Shared = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = Timeout.InfiniteTimeSpan };
@@ -16,6 +16,7 @@ public sealed class AiClient
     public string? LogPath => file?.PathToday;
     public string? LogError => file?.Error;
     readonly ConcurrentDictionary<string, DateTimeOffset> blocked = new();
+    readonly ConcurrentDictionary<Type, TypedSchema> schemas = new();
 
     // Optional preflight for an application's own spend ledger or account quota snapshot.
     public Func<Route, bool>? CanUse { get; set; }
@@ -26,7 +27,7 @@ public sealed class AiClient
     DateTimeOffset Now => Clock.GetUtcNow();
     DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
 
-    public AiClient() : this(Settings.Load()) { }
+    public HerrickAI() : this(Settings.Load()) { }
 
     public async Task<CodexUsage> GetCodexUsageAsync(bool refresh = false, CancellationToken ct = default)
     {
@@ -47,7 +48,7 @@ public sealed class AiClient
         return usage;
     }
 
-    public AiClient(Settings config, HttpClient? http = null)
+    public HerrickAI(Settings config, HttpClient? http = null)
     {
         settings = config;
         if (config.LogToFile) file = new TextLog(config.LogDirectory, () => Now);
@@ -62,7 +63,24 @@ public sealed class AiClient
     public Task<Result> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
         QueryAsync(new Request([new(Text: prompt), .. images.Select(path => new Part(ImagePath: path))]), ct);
 
-    async Task<Result> QueryAsync(Request request, CancellationToken ct)
+    public Task<Result<T>> QueryAsync<T>(string prompt, CancellationToken ct = default) =>
+        QueryTypedAsync<T>(prompt, [], ct);
+
+    public Task<Result<T>> QueryAsync<T>(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
+        QueryTypedAsync<T>(prompt, images, ct);
+
+    async Task<Result<T>> QueryTypedAsync<T>(string prompt, IEnumerable<string> images, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var schema = schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));
+        T data = default!;
+        var result = await QueryAsync(new Request(
+            [new(Text: prompt), .. images.Select(path => new Part(ImagePath: path))], schema.Json), ct,
+            json => data = schema.Read<T>(json));
+        return new(result, data);
+    }
+
+    async Task<Result> QueryAsync(Request request, CancellationToken ct, Action<string>? read = null)
     {
         ct.ThrowIfCancellationRequested();
         var images = Validate(request);
@@ -127,9 +145,15 @@ public sealed class AiClient
                 ct.ThrowIfCancellationRequested();
                 if (answer.Reset is { } reset) Block(id, reset);
                 if (string.IsNullOrWhiteSpace(answer.Text)) throw new Miss("empty response");
-                Report(new(id, "ok", answer.Reset, answer.Usage, answer.Limits, Model: answer.Model));
+                CleanJson? clean = null;
+                if (read != null)
+                {
+                    clean = JsonRepair.Read(answer.Text);
+                    read(clean.Text);
+                }
+                Report(new(id, "ok", answer.Reset, answer.Usage, answer.Limits, Model: answer.Model, JsonRepair: clean?.Repair));
                 return new Result(answer.Text, route, answer.Model ?? route.Model, attempts.ToArray(), repair =>
-                    file?.Write(requestId, "json", new { repair }));
+                    file?.Write(requestId, "json", new { repair }), clean);
             }
             catch (Miss error)
             {

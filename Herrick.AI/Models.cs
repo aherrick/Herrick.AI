@@ -19,7 +19,7 @@ public sealed record Route(string Provider, string Mode, string Model, string Ef
 }
 
 internal sealed record Part(string? Text = null, string? ImagePath = null);
-internal sealed record Request(IReadOnlyList<Part> Parts);
+internal sealed record Request(IReadOnlyList<Part> Parts, string? Schema = null);
 public sealed record Usage(long? InputTokens = null, long? OutputTokens = null, long? CachedInputTokens = null,
     decimal? ApiEquivalentUsd = null, decimal? CostUsd = null, long? ThinkingTokens = null)
 {

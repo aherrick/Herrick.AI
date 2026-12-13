@@ -50,6 +50,12 @@ internal sealed class OpenAIProvider(Route route) : ResponsesProvider(route, "ht
         List<string> args = ["exec", "--ephemeral", "-c", "features.memories=false", "--skip-git-repo-check", "--sandbox", "read-only",
             "--json", "--model", Route.Model, "--output-last-message", output];
         if (Effort != null) args.AddRange(["-c", $"model_reasoning_effort=\"{Effort}\""]);
+        if (cli.Request.Schema != null)
+        {
+            var path = Path.Combine(cli.DirectoryPath, "schema.json");
+            await File.WriteAllTextAsync(path, cli.Request.Schema, ct);
+            args.AddRange(["--output-schema", path]);
+        }
         var prompt = new StringBuilder();
         int image = 0;
         foreach (var part in cli.Request.Parts)

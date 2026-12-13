@@ -21,6 +21,8 @@ internal sealed class GeminiProvider(Route route) : Provider(route)
             generationConfig = new
             {
                 maxOutputTokens = api.MaxOutputTokens,
+                responseJsonSchema = api.Schema,
+                responseMimeType = api.Request.Schema == null ? null : "application/json",
                 thinkingConfig = Effort == null ? null : new { thinkingLevel = Effort.ToUpperInvariant() }
             }
         };
@@ -43,6 +45,7 @@ internal sealed class GeminiProvider(Route route) : Provider(route)
     {
         List<string> args = ["--model", Route.Model];
         if (Effort != null) args.AddRange(["--effort", Effort]);
+        if (cli.Request.Schema != null) args.AddRange(["--json-schema", cli.Request.Schema]);
         // Plan mode asks for approval. Request a direct answer and restrict tools for this invocation.
         const string settings = """
             {"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}

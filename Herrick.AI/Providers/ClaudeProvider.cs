@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClaudeCode.Cli;
 
@@ -17,7 +18,11 @@ internal sealed class ClaudeProvider(Route route) : Provider(route)
             model = Route.Model,
             messages = new[] { new { role = "user", content } },
             max_tokens = api.MaxOutputTokens,
-            output_config = Effort == null ? null : new { effort = Effort }
+            output_config = Effort == null && api.Schema == null ? null : new
+            {
+                effort = Effort,
+                format = api.Schema is not { } schema ? null : new { type = "json_schema", schema }
+            }
         };
         return await api.PostAsync("https://api.anthropic.com/v1/messages", body, Parse, ct,
             ("x-api-key", api.Key), ("anthropic-version", "2023-06-01"));
@@ -55,7 +60,8 @@ internal sealed class ClaudeProvider(Route route) : Provider(route)
         var parts = request.Parts.Select(p => p.ImagePath is null ? ClaudeContent.Text(p.Text!) : ClaudeContent.Image(p.ImagePath));
         try
         {
-            var result = await client.QueryAsync(parts, ct);
+            ClaudeResult result = request.Schema == null ? await client.QueryAsync(parts, ct)
+                : await client.QueryAsync<JsonElement>(parts, request.Schema, ct);
             var u = result.Usage;
             return new(result.Text, result.Model, Reset(result.RateLimits, cli),
                 new(u.TotalInputTokens, u.OutputTokens, u.CacheReadInputTokens, (decimal)u.CostUsd),

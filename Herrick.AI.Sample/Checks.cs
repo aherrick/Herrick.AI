@@ -48,7 +48,7 @@ static partial class Checks
               "grok": { "model": "d", "enabled": false, "local": {} }
             }
             """);
-        var client = new AiClient(Settings.Load(path));
+        var client = new HerrickAI(Settings.Load(path));
         client.CanUse = _ => false; // Never contact a provider, even with real keys in the environment.
         try { await client.QueryAsync("order"); throw new Exception("Expected preflight skips"); }
         catch (UnavailableException e)
@@ -74,7 +74,7 @@ static partial class Checks
             """);
         var config = Settings.Load(path);
         var seen = new List<Route>();
-        var inspect = new AiClient(config) { CanUse = r => { seen.Add(r); return false; } };
+        var inspect = new HerrickAI(config) { CanUse = r => { seen.Add(r); return false; } };
         try { await inspect.QueryAsync("settings"); throw new Exception("Expected preflight skips"); }
         catch (UnavailableException e)
         {
@@ -88,7 +88,7 @@ static partial class Checks
         void Reject(string json, string name)
         {
             File.WriteAllText(path, json);
-            try { new AiClient(Settings.Load(path)); }
+            try { new HerrickAI(Settings.Load(path)); }
             catch (Exception e) when (e is JsonException or ArgumentException) { Check(true, name); return; }
             throw new Exception("Expected rejection: " + name);
         }
@@ -112,7 +112,7 @@ static partial class Checks
               "grok": { "model": "c", "local": {} }
             }
             """);
-        var ordered = new AiClient(Settings.Load(path));
+        var ordered = new HerrickAI(Settings.Load(path));
         ordered.CanUse = _ => false;
         try { await ordered.QueryAsync("order"); throw new Exception("Expected skips"); }
         catch (UnavailableException e)
@@ -127,7 +127,7 @@ static partial class Checks
               "gemini": { "model": "b", "api": { "keyEnv": "KEY", "funding": "free" }, "local": {} }
             }
             """);
-        var modes = new AiClient(Settings.Load(path));
+        var modes = new HerrickAI(Settings.Load(path));
         modes.CanUse = _ => false;
         try { await modes.QueryAsync("modes"); throw new Exception("Expected skips"); }
         catch (UnavailableException e)
@@ -146,7 +146,7 @@ static partial class Checks
         }));
         var stub = new Stub((_, _) => new HttpResponseMessage(HttpStatusCode.TooManyRequests));
         using var http = new HttpClient(stub);
-        var client = new AiClient(Settings.Load(path), http);
+        var client = new HerrickAI(Settings.Load(path), http);
         var first = await client.QueryAsync("hello");
         var second = await client.QueryAsync("hello again");
         Check(first.Text == "ok" && first.Attempts is
@@ -161,7 +161,7 @@ static partial class Checks
         var env = new[] { Key, Url, Fixture }.ToDictionary(x => x, Environment.GetEnvironmentVariable);
         try
         {
-            _ = new AiClient();
+            _ = new HerrickAI();
             Check(true, "Load the sample config");
             await CheckConfiguration(Path.Combine(folder.FullName, "ai.json"));
             Environment.SetEnvironmentVariable(Key, "offline");
@@ -189,7 +189,7 @@ static partial class Checks
                 return Ok(Good);
             });
             using var http = new HttpClient(stub);
-            var ai = new AiClient(new()
+            var ai = new HerrickAI(new()
             {
                 OpenAI = Api(), Grok = Api()
             }, http) { Clock = clock };
@@ -204,7 +204,7 @@ static partial class Checks
             Check((await ai.QueryAsync("three")).Provider == "openai" && first == 2, "Restored priority after reset");
             ai.Log = _ => throw new IOException();
             Check((await ai.QueryAsync("four")).Provider == "openai" && first == 3, "Logger failure cannot trigger another call");
-            var filtered = new AiClient(new()
+            var filtered = new HerrickAI(new()
             {
                 OpenAI = Api("metered"), Claude = Api("credits"), Grok = Api()
             }, http);
@@ -234,13 +234,13 @@ static partial class Checks
                 }
             });
             using var testHttp = new HttpClient(probe);
-            var vision = new AiClient(new() { Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Url) }, testHttp);
+            var vision = new HerrickAI(new() { Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Url) }, testHttp);
             var house = await vision.QueryAsync("color?", [image]);
             Check(house.Text == "{\"color\":\"red\"}" && house.Provider == "azureFoundry" &&
                 house.Attempts[0].Status == "HTTP 503" && house.Attempts[1].Status == "HTTP 503",
                 "Multimodal requests fail over to the next configured provider");
             Check(house.Usage is { InputTokens: 12, OutputTokens: 4 }, "Winning provider reports tokens");
-            var local = new AiClient(new() { Gemini = Cli(), Grok = Cli(), OpenAI = Cli() }, testHttp);
+            var local = new HerrickAI(new() { Gemini = Cli(), Grok = Cli(), OpenAI = Cli() }, testHttp);
             var codex = await local.QueryAsync("color?", [image]);
             Check(codex.Text.Contains("blue") && codex.Usage?.OutputTokens == 2 &&
                 codex.Attempts.Take(2).All(a => a.Status == "text only"),
@@ -252,12 +252,14 @@ static partial class Checks
                 env[key] = Environment.GetEnvironmentVariable(key);
                 Environment.SetEnvironmentVariable(key, null);
             }
-            var claude = await new AiClient(new() { Claude = Cli() }, testHttp).QueryAsync("hello");
+            var claude = await new HerrickAI(new() { Claude = Cli() }, testHttp).QueryAsync("hello");
             Check(claude.Text == "ok" && claude.Usage?.OutputTokens == 5 && claude.Limits?[0].Remaining == "75",
                 "ClaudeCode.Cli simulated plan window and usage");
+            var typedClaude = await new HerrickAI(new() { Claude = Cli() }).QueryAsync<House>("Describe a blue house.");
+            Check(typedClaude.Data.Color == "blue", "Claude Code receives the generated typed schema");
             foreach (var settings in new[] { new Settings { Gemini = Cli() }, new Settings { Grok = Cli() } })
             {
-                var item = await new AiClient(settings, testHttp).QueryAsync("hello");
+                var item = await new HerrickAI(settings, testHttp).QueryAsync("hello");
                 Check(item.Text == "ok", item.Provider + " simulated text CLI");
             }
             Console.WriteLine($"{passed} checks passed. No provider calls were made.");
@@ -337,30 +339,38 @@ static partial class Checks
             return 7;
         if (!args.Contains("test-model") || !args.Any(a => a.Contains("low"))) return 4;
         var input = await Console.In.ReadToEndAsync();
+        var typed = args.Contains("--json-schema") || args.Contains("--output-schema");
+        if (typed)
+        {
+            var index = Array.IndexOf(args, args.Contains("--json-schema") ? "--json-schema" : "--output-schema");
+            var schema = args.Contains("--output-schema") ? await File.ReadAllTextAsync(args[index + 1]) : args[index + 1];
+            if (JsonNode.Parse(schema)?["properties"]?["color"] == null) return 15;
+        }
+        var answer = typed ? "{\"color\":\"blue\"}" : "ok";
         if (args.Contains("--safe-mode"))
         {
             if (!args.Contains("--no-session-persistence")) return 8;
             Console.WriteLine("""{"type":"system","subtype":"init","model":"test-model"}""");
             Console.WriteLine("""{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":2000000000}}}}""");
-            Console.WriteLine("""{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":4,"output_tokens":5,"cache_creation_input_tokens":0,"cache_read_input_tokens":0},"total_cost_usd":0.001,"duration_ms":10}""");
+            Console.WriteLine(JsonSerializer.Serialize(new { type = "result", subtype = "success", is_error = false, result = answer, structured_output = typed ? new { color = "blue" } : null, usage = new { input_tokens = 4, output_tokens = 5, cache_creation_input_tokens = 0, cache_read_input_tokens = 0 }, total_cost_usd = 0.001, duration_ms = 10 }));
         }
         else if (args[0] == "exec")
         {
             if (!args.Contains("--ephemeral") || !args.Contains("features.memories=false")) return 9;
-            if (!input.Contains("color?") || !args.Contains("--image") || args.Contains("--output-schema")) return 5;
+            if (!input.Contains("color?") || !args.Contains("--image")) return 5;
             await File.WriteAllTextAsync(args[Array.IndexOf(args,"--output-last-message")+1], """{"color":"blue"}""");
             Console.WriteLine("""{"type":"turn.completed","usage":{"output_tokens":2}}""");
         }
         else if (args.Contains("--prompt-file"))
         {
             if (!args.Contains("--no-memory")) return 10;
-            Console.WriteLine("""{"type":"result","result":"ok","usage":{"input_tokens":10,"output_tokens":5,"reasoning_tokens":2}}""");
+            Console.WriteLine(JsonSerializer.Serialize(new { type = "result", result = answer, usage = new { input_tokens = 10, output_tokens = 5, reasoning_tokens = 2 } }));
         }
         else
         {
             if (args.Contains("plan") || !args.Contains("--disable-slash-commands") || !args.Contains("--settings"))
                 return 6;
-            Console.WriteLine("""{"event":"result","result":{"response":"ok","usage":{"input_tokens":9,"output_tokens":6,"thinking_tokens":3}}}""");
+            Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", result = new { response = answer, usage = new { input_tokens = 9, output_tokens = 6, thinking_tokens = 3 } } }));
         }
         return 0;
     }

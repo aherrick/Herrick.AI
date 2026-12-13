@@ -16,7 +16,11 @@ internal abstract class ResponsesProvider(Route route, string endpoint) : Provid
             store = false,
             max_output_tokens = api.MaxOutputTokens,
             input = new[] { new { role = "user", content } },
-            reasoning = Effort == null ? null : new { effort = Effort }
+            reasoning = Effort == null ? null : new { effort = Effort },
+            text = api.Schema is not { } schema ? null : new
+            {
+                format = new { type = "json_schema", name = "answer", strict = true, schema }
+            }
         };
         return await api.PostAsync(endpoint, body, Parse, ct, ("Authorization", "Bearer " + api.Key));
     }
