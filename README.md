@@ -100,6 +100,51 @@ For ACP image requests, typed schemas are included in the prompt and validated b
 
 Local vision checks passed with Gemini 4 Hydrogen Low. Grok 4.7 accepted images but gave inconsistent color identification and sometimes timed out. Check your selected model's vision results before relying on them.
 
+## Batches
+
+Use the same client to submit work, check its status and retrieve results later. V1 supports the **OpenAI, Claude and Gemini APIs**. Enable an `api` connection in `ai.json`, set its API key, and permit paid calls with `allowMetered` where required. CLI subscriptions and local servers are not batch connections.
+
+```csharp
+var job = await ai.SubmitBatchAsync<House>(
+[
+    new("front", "Describe this house.", ["front.jpg"]),
+    new("back", "Describe this house.", ["back.jpg"])
+]);
+
+// Check again later if the job is still processing.
+var status = await ai.GetBatchStatusAsync(job);
+if (status.IsCompleted)
+{
+    var results = await ai.GetBatchResultsAsync<House>(job);
+    foreach (var item in results)
+        Console.WriteLine(item.Response is { } response
+            ? $"{item.Id}: {response.Data.Color}"
+            : $"{item.Id}: {item.Error}");
+}
+```
+
+Use a unique ID for each request. Results come back in your input order, with an ID and either `Response` or `Error`. Typed results use the same schema generation, JSON cleanup and validation as `QueryAsync<T>`. Omit `<House>` on both submission and retrieval for plain text.
+
+Save the returned `BatchJob` with `JsonSerializer` to resume after restarting your app. Reuse the original API account. The handle contains IDs and a schema, without prompts, images or credentials. `IsCompleted` includes failed, cancelled and expired jobs, so always check each result's `Error`.
+
+Cancelling a local await does not cancel an accepted provider job.
+
+| V1 limit | Behavior |
+| --- | --- |
+| Size | 1?1,000 requests and up to 16 MiB of encoded input. Images count toward this limit. |
+| Providers | Enabled OpenAI, Claude and Gemini API connections, tried in JSON order |
+| Submission rejected | Try the next configured batch-capable API |
+| Submission outcome uncertain | Throw `BatchSubmissionException`. Check the provider before resubmitting to avoid duplicate charges. |
+| No eligible connection | Throw `UnavailableException`. Individual inference is never started automatically. |
+| Processing | Asynchronous and can take hours. Check status yourself. No background polling, cancellation or automatic retry. |
+| Results | Per-request errors are returned. Gemini uses inline submission and inline results. No automatic splitting or file cleanup. |
+
+Native batch pricing can reduce costs compared with individual inference. See [OpenAI](https://developers.openai.com/api/docs/guides/batch), [Claude](https://platform.claude.com/docs/en/build-with-claude/batch-processing) and [Gemini](https://ai.google.dev/gemini-api/docs/batch-api) for current pricing, supported models, quotas and retention. Batch quota is separate from normal inference quota. Token usage is reported when available; the SDK does not invent a dollar cost.
+
+Provider prompt caching follows provider defaults. This batch feature adds no response cache or explicit prompt-cache controls. Batch protocols are covered by offline tests; paid live batch submissions have not been tested.
+
+Batch logs track job IDs, request IDs, statuses and reported usage. Remote processing time and dollar costs are not estimated.
+
 ## Run and build
 
 Requires the .NET 10 SDK.

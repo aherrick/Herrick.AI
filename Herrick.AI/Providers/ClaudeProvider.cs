@@ -5,9 +5,15 @@ using ClaudeCode.Cli;
 
 namespace Herrick.AI.Providers;
 
-internal sealed class ClaudeProvider(Route route) : Provider(route)
+internal sealed partial class ClaudeProvider(Route route) : Provider(route)
 {
     public override async Task<Reply> QueryApiAsync(ApiCall api, CancellationToken ct)
+    {
+        return await api.PostAsync("https://api.anthropic.com/v1/messages", await BuildApiBodyAsync(api, ct), Parse, ct,
+            ("x-api-key", api.Key), ("anthropic-version", "2023-06-01"));
+    }
+
+    internal override async Task<object> BuildApiBodyAsync(ApiCall api, CancellationToken ct)
     {
         var content = await api.PartsAsync(
             text => new { type = "text", text },
@@ -24,9 +30,10 @@ internal sealed class ClaudeProvider(Route route) : Provider(route)
                 format = api.Schema is not { } schema ? null : new { type = "json_schema", schema }
             }
         };
-        return await api.PostAsync("https://api.anthropic.com/v1/messages", body, Parse, ct,
-            ("x-api-key", api.Key), ("anthropic-version", "2023-06-01"));
+        return body;
     }
+
+    internal override Reply ParseApiReply(JsonNode doc) => Parse(doc);
 
     static Reply Parse(JsonNode doc)
     {

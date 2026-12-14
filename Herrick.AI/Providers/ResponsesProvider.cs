@@ -7,6 +7,11 @@ internal abstract class ResponsesProvider(Route route, string endpoint) : Provid
 {
     public override async Task<Reply> QueryApiAsync(ApiCall api, CancellationToken ct)
     {
+        return await api.PostAsync(endpoint, await BuildApiBodyAsync(api, ct), Parse, ct, ("Authorization", "Bearer " + api.Key));
+    }
+
+    internal override async Task<object> BuildApiBodyAsync(ApiCall api, CancellationToken ct)
+    {
         var content = await api.PartsAsync(
             text => new { type = "input_text", text },
             image => new { type = "input_image", image_url = image.Url }, ct);
@@ -22,8 +27,10 @@ internal abstract class ResponsesProvider(Route route, string endpoint) : Provid
                 format = new { type = "json_schema", name = "answer", strict = true, schema }
             }
         };
-        return await api.PostAsync(endpoint, body, Parse, ct, ("Authorization", "Bearer " + api.Key));
+        return body;
     }
+
+    internal override Reply ParseApiReply(JsonNode doc) => Parse(doc);
 
     static Reply Parse(JsonNode doc)
     {

@@ -29,8 +29,8 @@ public sealed record Limit(string Unit, string Remaining, string? Reset = null);
 public sealed record Attempt(string Id, string Status, DateTimeOffset? RetryAt = null, Usage? Usage = null, Limit[]? Limits = null,
     string? Provider = null, string? Mode = null, string? Model = null, string? Effort = null,
     string? Funding = null, bool Skipped = false, long? ElapsedMilliseconds = null, string? JsonRepair = null, string? RequestId = null);
-public sealed class UnavailableException(IReadOnlyList<Attempt> attempts)
-    : Exception(attempts.Count == 0 ? "No enabled routes." : string.Join(", ", attempts.Select(x => $"{x.Id} ({x.Status})")))
+public sealed class UnavailableException(IReadOnlyList<Attempt> attempts, string? message = null)
+    : Exception(message ?? (attempts.Count == 0 ? "No enabled routes." : string.Join(", ", attempts.Select(x => $"{x.Id} ({x.Status})"))))
 {
     public IReadOnlyList<Attempt> Attempts { get; } = attempts;
     public DateTimeOffset? RetryAt => Attempts.Min(a => a.RetryAt);

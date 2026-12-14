@@ -78,6 +78,7 @@ static partial class Checks
         }
 
         await CheckTypedRequests();
+        await CheckBatches(folder);
         await CheckCliImages(folder);
         await CheckStatelessCalls();
         await CheckCodexQuota(folder);

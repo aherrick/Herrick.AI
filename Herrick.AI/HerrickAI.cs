@@ -5,7 +5,7 @@ using Herrick.AI.Providers;
 
 namespace Herrick.AI;
 
-public sealed class HerrickAI
+public sealed partial class HerrickAI
 {
     static readonly HttpClient Shared = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
         { Timeout = Timeout.InfiniteTimeSpan };

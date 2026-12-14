@@ -4,11 +4,17 @@ using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Providers;
 
-internal sealed class GeminiProvider(Route route) : Provider(route)
+internal sealed partial class GeminiProvider(Route route) : Provider(route)
 {
     public override bool SupportsQuotaQuery => Route.Mode == "local";
 
     public override async Task<Reply> QueryApiAsync(ApiCall api, CancellationToken ct)
+    {
+        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(Route.Model)}:generateContent";
+        return await api.PostAsync(url, await BuildApiBodyAsync(api, ct), Parse, ct, ("x-goog-api-key", api.Key));
+    }
+
+    internal override async Task<object> BuildApiBodyAsync(ApiCall api, CancellationToken ct)
     {
         var parts = await api.PartsAsync(
             text => new { text },
@@ -25,9 +31,10 @@ internal sealed class GeminiProvider(Route route) : Provider(route)
                 thinkingConfig = Effort == null ? null : new { thinkingLevel = Effort.ToUpperInvariant() }
             }
         };
-        var url = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(Route.Model)}:generateContent";
-        return await api.PostAsync(url, body, Parse, ct, ("x-goog-api-key", api.Key));
+        return body;
     }
+
+    internal override Reply ParseApiReply(JsonNode doc) => Parse(doc);
 
     static Reply Parse(JsonNode doc)
     {

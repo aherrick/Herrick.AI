@@ -2,7 +2,7 @@ using System.Text;
 
 namespace Herrick.AI.Providers;
 
-internal sealed class OpenAIProvider(Route route) : ResponsesProvider(route, "https://api.openai.com/v1/responses")
+internal sealed partial class OpenAIProvider(Route route) : ResponsesProvider(route, "https://api.openai.com/v1/responses")
 {
     readonly SemaphoreSlim codexQuotaGate = new(1, 1);
     CodexUsage? quota;

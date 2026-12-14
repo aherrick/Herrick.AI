@@ -47,6 +47,11 @@ internal abstract class Provider(Route route)
         _ => throw new ArgumentException($"Unknown provider: {route.Provider}")
     };
 
+    internal virtual Task<object> BuildApiBodyAsync(ApiCall api, CancellationToken ct) =>
+        throw new NotSupportedException("Batch requests are unsupported.");
+    internal virtual Reply ParseApiReply(System.Text.Json.Nodes.JsonNode doc) =>
+        throw new NotSupportedException("Batch results are unsupported.");
+
     public abstract Task<Reply> QueryApiAsync(ApiCall api, CancellationToken ct);
     public virtual Task<Reply> QueryLocalAsync(CliCall cli, CancellationToken ct) =>
         throw new NotSupportedException($"{Route.Provider} is API only.");
