@@ -1,0 +1,62 @@
+using Herrick.AI.Providers;
+
+namespace Herrick.AI;
+
+/// <summary>
+/// One configured route and everything this client has learned about it. This is the only place that state lives.
+/// A new allowance reading replaces the last one, so a fresh check can lift exhaustion. A failure adds a cooldown,
+/// which only ends with time.
+/// </summary>
+internal sealed class Connection(Provider provider)
+{
+    sealed record Reading(IReadOnlyList<Limit> Limits, DateTimeOffset CheckedAt, DateTimeOffset? ExhaustedUntil,
+        bool Overage);
+
+    readonly Lock sync = new();
+    Reading? reading;
+    DateTimeOffset cooldownUntil;
+    string cooldownReason = "";
+
+    public Provider Provider { get; } = provider;
+    public Route Route => Provider.Route;
+    // One free check at a time, so concurrent prompts share a single CLI launch.
+    public SemaphoreSlim CheckGate { get; } = new(1, 1);
+    public IReadOnlyList<Limit>? Limits => reading?.Limits is { Count: > 0 } limits ? limits : null;
+    public DateTimeOffset? CheckedAt => reading?.CheckedAt;
+
+    /// <summary>
+    /// Records what the provider reported. Exhausted limits close the connection until the latest of their resets,
+    /// or <paramref name="fallback"/> when one has no reset, unless paid <paramref name="overage"/> is allowed.
+    /// </summary>
+    public void Remember(IReadOnlyList<Limit> limits, bool overage, DateTimeOffset now, DateTimeOffset fallback)
+    {
+        var resets = limits.Where(l => l.Exhausted).Select(l => l.ResetsAt > now ? l.ResetsAt.Value : fallback).ToArray();
+        reading = new(limits, now, resets.Length > 0 ? resets.Max() : null, overage);
+    }
+
+    /// <summary>The plan is used up, but paid overage keeps it answering, so a prompt sent now is billed.</summary>
+    public bool InOverage(DateTimeOffset now) => reading is { Overage: true, ExhaustedUntil: { } until } && until > now;
+
+    public void CoolDown(DateTimeOffset until, string reason)
+    {
+        lock (sync)
+            if (until > cooldownUntil) (cooldownUntil, cooldownReason) = (until, reason);
+    }
+
+    /// <summary>Why this connection must wait and until when, or null when it may be tried.</summary>
+    public (string Reason, DateTimeOffset Until)? Wait(DateTimeOffset now)
+    {
+        var exhausted = reading is { Overage: false } open ? open.ExhaustedUntil : null;
+        lock (sync)
+        {
+            // Report whichever ends later; on a tie, the failure that caused the cooldown.
+            if (exhausted > now && exhausted > cooldownUntil) return ("allowance exhausted", exhausted.Value);
+            return cooldownUntil > now ? (cooldownReason, cooldownUntil) : null;
+        }
+    }
+
+    /// <summary>A free check is due with no reading, once the reading is older than the cache time, or after a reported reset.</summary>
+    public bool CheckDue(DateTimeOffset now, TimeSpan cacheTime) =>
+        reading is not { } last || now - last.CheckedAt >= cacheTime ||
+        last.Limits.Any(l => l.ResetsAt > last.CheckedAt && l.ResetsAt <= now);
+}

@@ -1,61 +1,73 @@
+using System.Text.Json.Nodes;
+
 namespace Herrick.AI.Providers;
 
+/// <summary>
+/// One connection's protocol: a prompt in, a reply out, nothing remembered. The client keeps cooldowns and
+/// allowances, so providers hold no state. Optional abilities: <see cref="IQuotaCheck"/> and <see cref="IBatchApi"/>.
+/// </summary>
 internal abstract class Provider(Route route)
 {
-    readonly SemaphoreSlim quotaGate = new(1, 1);
-    ProviderQuota? quota;
     public Route Route { get; } = route;
-    protected string? Effort => Route.Effort == "default" ? null : Route.Effort;
-    public virtual bool UsesHttp => Route.Mode == "api";
-    public virtual bool SupportsImages => true;
-    public virtual bool SupportsQuotaQuery => false;
+    protected string Model => Route.Model;
+    protected string? Effort => Route.Effort;
 
-    public virtual async Task<ProviderQuota?> CheckQuotaAsync(CliCall cli, CancellationToken ct)
+    public abstract Task<Reply> SendAsync(Call call, CancellationToken ct);
+
+    /// <summary>Every supported connection, by provider key and mode.</summary>
+    public static Provider Create(Route route) => (route.Provider, route.Mode) switch
     {
-        await quotaGate.WaitAsync(ct);
-        try
-        {
-            if (quota is { } saved && (saved.RetryAt > cli.Now ||
-                saved.RetryAt == null && cli.Now - saved.CheckedAt < TimeSpan.FromSeconds(60)))
-                return saved;
-            if (!SupportsQuotaQuery) return null;
-            return quota = await ReadAvailabilityAsync(cli, ct);
-        }
-        finally { quotaGate.Release(); }
-    }
-
-    protected virtual async Task<ProviderQuota> ReadAvailabilityAsync(CliCall cli, CancellationToken ct) =>
-        QuotaFrom(await ReadQuotaAsync(cli, ct), cli.Now, cli.Later);
-
-    protected virtual ProviderQuota QuotaFrom(Limit[]? limits, DateTimeOffset now, DateTimeOffset fallback) =>
-        ProviderQuota.From(limits, now, fallback);
-
-    public void RememberQuota(Limit[]? limits, DateTimeOffset now, DateTimeOffset fallback)
-    {
-        if (limits != null) quota = QuotaFrom(limits, now, fallback);
-    }
-
-    public static Provider Create(Route route) => route.Provider switch
-    {
-        "claude" => new ClaudeProvider(route),
-        "ollama" => new OllamaProvider(route),
-        "foundryLocal" => new FoundryLocalProvider(route),
-        "azureFoundry" => new AzureFoundryProvider(route),
-        "gemini" => new GeminiProvider(route),
-        "grok" => new GrokProvider(route),
-        "openai" => new OpenAIProvider(route),
-        _ => throw new ArgumentException($"Unknown provider: {route.Provider}")
+        ("openai", "api") => new OpenAIApi(route),
+        ("openai", "local") => new CodexCli(route),
+        ("claude", "api") => new ClaudeApi(route),
+        ("claude", "local") => new ClaudeCli(route),
+        ("gemini", "api") => new GeminiApi(route),
+        ("gemini", "local") => new GeminiCli(route),
+        ("grok", "api") => new GrokApi(route),
+        ("grok", "local") => new GrokCli(route),
+        ("azureFoundry", "api") => new AzureFoundryApi(route),
+        ("ollama", "local") => new OllamaServer(route),
+        ("foundryLocal", "local") => new FoundryLocalServer(route),
+        _ => throw new ArgumentException($"{route.Provider} has no {route.Mode} connection.")
     };
+}
 
-    internal virtual Task<object> BuildApiBodyAsync(ApiCall api, CancellationToken ct) =>
-        throw new NotSupportedException("Batch requests are unsupported.");
-    internal virtual Reply ParseApiReply(System.Text.Json.Nodes.JsonNode doc) =>
-        throw new NotSupportedException("Batch results are unsupported.");
+/// <summary>Reads what a connection has left without sending a prompt, so the check uses no allowance.</summary>
+internal interface IQuotaCheck
+{
+    /// <summary>Null when nothing usable is reported.</summary>
+    Task<Quota?> ReadQuotaAsync(Call call, CancellationToken ct);
+}
 
-    public abstract Task<Reply> QueryApiAsync(ApiCall api, CancellationToken ct);
-    public virtual Task<Reply> QueryLocalAsync(CliCall cli, CancellationToken ct) =>
-        throw new NotSupportedException($"{Route.Provider} is API only.");
+/// <summary>A cloud API reached with a key from an environment variable. Its rate-limit headers report allowance.</summary>
+internal abstract class ApiProvider(Route route) : Provider(route)
+{
+    protected abstract string Url(Call call);
+    public abstract (string Name, string Value)[] Headers(string key);
+    public abstract Task<object> BodyAsync(Call call, CancellationToken ct);
+    public abstract Reply Parse(JsonNode doc);
 
-    public virtual Task<Limit[]?> ReadQuotaAsync(CliCall cli, CancellationToken ct) =>
-        Task.FromResult<Limit[]?>(null);
+    public override async Task<Reply> SendAsync(Call call, CancellationToken ct) =>
+        await call.PostAsync(Url(call), await BodyAsync(call, ct), Parse, ct, Headers(call.Key));
+
+    /// <summary>Joins a reply's text blocks, leaving out thinking.</summary>
+    protected static string TextOf(JsonNode? blocks) => string.Concat(blocks?.AsArray()
+        .Where(b => b?["thought"]?.GetValue<bool>() != true)
+        .Select(b => b?["text"]?.GetValue<string>()) ?? []);
+}
+
+/// <summary>A model server on this machine. Its endpoint must be a loopback address, and it never gets a key.</summary>
+internal abstract class LocalServer : Provider
+{
+    protected LocalServer(Route route) : base(route)
+    {
+        if (route.Endpoint != null && Server(route.Endpoint) == null)
+            throw new ArgumentException("A local model server needs a loopback HTTP(S) URL.");
+    }
+
+    /// <summary>The server's base URL, or null unless the endpoint is a loopback HTTP(S) URL.</summary>
+    protected static string? Server(string endpoint) =>
+        Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && uri.IsLoopback && uri.Scheme is "http" or "https" &&
+        uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "" && uri.AbsolutePath.TrimEnd('/') is "" or "/v1"
+            ? uri.GetLeftPart(UriPartial.Authority) : null;
 }

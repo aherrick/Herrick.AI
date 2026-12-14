@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Herrick.AI</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+    --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11, 11, 11, 0.10); --wash: rgba(11, 11, 11, 0.05);
+    --s1: #257de0; --s2: #f47230; --s3: #00b894; --s4: #f2a600; --s5: #ee7fac; --s6: #008a17; --s7: #6a4ce2; --s8: #ec4647;
+    --other: #a3a3a3; --accent: #257de0;
+    --good: #0aac23; --warning: #fbb315; --critical: #dc3c3d;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+      --grid: #303030; --axis: #474747; --border: rgba(255, 255, 255, 0.10); --wash: rgba(255, 255, 255, 0.06);
+      --s1: #338ced; --s2: #e76624; --s3: #00a888; --s4: #d28e05; --s5: #e24d8b; --s6: #0aac23; --s7: #9887ef; --s8: #eb6263;
+      --other: #6b6b6b; --accent: #338ced;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; padding: 24px; transition: opacity .2s; }
+  main.loading { opacity: .6; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  h2 { font-size: 16px; margin: 32px 0 12px; }
+  h3 { font-size: 14px; margin: 0; }
+  code { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  .muted { color: var(--ink-2); }
+  .small { font-size: 12px; }
+  .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
+  .range { display: flex; gap: 4px; }
+  button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { background: var(--wash); }
+  button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
+  button:disabled { cursor: default; opacity: .6; }
+  .banner { margin: 16px 0 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--critical); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+  .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
+  .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
+  .badge.good { background: var(--good); }
+  .badge.warning { background: var(--warning); color: #0b0b0b; }
+  .badge.off { background: var(--axis); color: var(--ink); }
+  .meters { display: grid; grid-template-columns: minmax(0, 8em) 1fr auto; gap: 2px 10px; align-items: center; }
+  .meters .name { overflow-wrap: anywhere; }
+  .meter { display: block; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--fill) 22%, var(--surface)); overflow: hidden; }
+  .meter > span { display: block; height: 100%; border-radius: 4px; background: var(--fill); }
+  .figure { text-align: right; white-space: nowrap; }
+  .reset { grid-column: 2 / 4; font-size: 12px; margin-bottom: 6px; }
+  .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
+  .tile .label { color: var(--ink-2); }
+  .tile .value { font-size: 28px; font-weight: 600; margin-top: 2px; }
+  .chart-card { margin-top: 12px; }
+  .chart-card > p { margin: 2px 0 0; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 12px 0 8px; color: var(--ink-2); }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .key { display: inline-block; flex: none; }
+  .key.rect { width: 10px; height: 10px; border-radius: 2px; }
+  .key.line { width: 14px; height: 2px; border-radius: 1px; }
+  .plot { min-height: 60px; }
+  .empty { padding: 24px 0; margin: 0; }
+  svg.chart { display: block; overflow: visible; }
+  svg .grid { stroke: var(--grid); shape-rendering: crispEdges; }
+  svg .axis { stroke: var(--axis); shape-rendering: crispEdges; }
+  svg .tick { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+  svg .end-label { fill: var(--ink-2); font-size: 12px; }
+  svg .wash { fill: var(--wash); }
+  svg .crosshair { stroke: var(--ink-2); shape-rendering: crispEdges; }
+  svg .hit { fill: transparent; outline: none; }
+  svg .hit:focus-visible { stroke: var(--ink); stroke-width: 1; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--ink-2); }
+  .table-wrap { overflow-x: auto; max-height: 360px; overflow-y: auto; margin-top: 8px; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 10px; border-bottom: 1px solid var(--grid); text-align: right; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { color: var(--ink-2); font-weight: 600; position: sticky; top: 0; background: var(--surface); }
+  tbody th { font-weight: 400; }
+  .row-name { display: inline-flex; align-items: center; gap: 8px; }
+  #tooltip { position: fixed; z-index: 10; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, .12); padding: 8px 10px; font-size: 12px; }
+  #tooltip .tip-title { color: var(--ink-2); margin-bottom: 4px; }
+  #tooltip .tip-row { display: flex; align-items: center; gap: 8px; }
+  #tooltip strong { min-width: 3.5em; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<main id="app">
+  <header>
+    <h1>Herrick.AI</h1>
+    <span class="muted">OpenAI-compatible API: <code id="endpoint"></code>, model <code>herrick-ai</code>, any API key</span>
+  </header>
+  <div class="filters">
+    <div class="range" role="group" aria-label="Period">
+      <button type="button" data-days="1">24 hours</button>
+      <button type="button" data-days="7">7 days</button>
+      <button type="button" data-days="30">30 days</button>
+    </div>
+    <button type="button" id="check">Check allowances now</button>
+    <span class="muted" id="checked"></span>
+  </div>
+  <p class="banner" id="error" role="alert" hidden></p>
+
+  <h2>Connections</h2>
+  <div class="cards" id="connections"></div>
+
+  <h2 id="usage-title">Usage</h2>
+  <div class="tiles" id="tiles"></div>
+
+  <section class="card chart-card" aria-labelledby="answers-title">
+    <h3 id="answers-title">Answers by connection</h3>
+    <div class="legend" id="answers-legend"></div>
+    <div class="plot" id="answers"></div>
+    <details><summary>Show as a table</summary><div class="table-wrap" id="answers-table"></div></details>
+  </section>
+
+  <section class="card chart-card" aria-labelledby="allowance-title">
+    <h3 id="allowance-title">Plan allowance left</h3>
+    <p class="muted small">Each subscription's tightest window. Codex, Gemini and Grok are checked every few minutes; Claude Code reports with each answer.</p>
+    <div class="legend" id="allowance-legend"></div>
+    <div class="plot" id="allowance"></div>
+    <details><summary>Show as a table</summary><div class="table-wrap" id="allowance-table"></div></details>
+  </section>
+
+  <section class="card chart-card" aria-labelledby="breakdown-title">
+    <h3 id="breakdown-title">By connection</h3>
+    <div class="table-wrap" id="breakdown"></div>
+  </section>
+</main>
+<div id="tooltip" role="tooltip" hidden></div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const SLOTS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
+const NS = 'http://www.w3.org/2000/svg';
+const state = { days: Number(localStorage.getItem('herrick-days')) || 7, data: null };
+
+// ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value == null || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'style') node.style.cssText = value;
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.filter(child => child != null && child !== false && child !== ''));
+  return node;
+}
+
+function svg(tag, attrs, parent, text) {
+  const node = document.createElementNS(NS, tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  if (text != null) node.textContent = text;
+  parent?.append(node);
+  return node;
+}
+
+// ---- Formatting ----
+
+const whole = new Intl.NumberFormat();
+const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
+// Unreported numbers stay unknown rather than showing as zero.
+const count = n => n == null ? '–' : n < 10000 ? whole.format(n) : compact.format(n);
+const usd = n => n == null ? '–' : n === 0 ? '$0.00' : n < 0.01 ? '<$0.01'
+  : n.toLocaleString(undefined, { style: 'currency', currency: 'USD' });
+const percent = n => n > 0 && n < 1 ? '<1%' : `${Math.round(n)}%`;
+const seconds = ms => ms == null ? '–' : `${(ms / 1000).toFixed(1)} s`;
+const pad = n => String(n).padStart(2, '0');
+const day = t => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
+const sentence = text => text.charAt(0).toUpperCase() + text.slice(1);
+
+function when(iso) {
+  const time = new Date(iso);
+  return time.toDateString() === new Date().toDateString()
+    ? time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : time.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+// SQLite's local-time buckets: "2026-12-14", "2026-12-14T15" or "2026-12-14T15:05".
+function local(bucket) {
+  const [y, m, d, h = 0, min = 0] = bucket.split(/\D/).map(Number);
+  return new Date(y, m - 1, d, h, min);
+}
+
+// ---- Colour follows the connection: configured ones in route order, then any older ones by name. ----
+
+function colorsFor(data) {
+  const older = [...data.usage, ...data.answers, ...data.allowance].map(item => item.connection).sort();
+  const ids = [...new Set([...data.connections.map(c => c.id), ...older])];
+  return new Map(ids.map((id, i) => [id, i < SLOTS.length
+    ? { series: id, color: `var(${SLOTS[i]})` }
+    : { series: 'Other', color: 'var(--other)' }]));
+}
+
+// ---- Tooltip: values lead, names follow, keyed by a short line. ----
+
+const tip = $('tooltip');
+function showTip(at, title, rows) {
+  tip.replaceChildren(el('div', { class: 'tip-title' }, title), ...rows.map(([color, name, value]) =>
+    el('div', { class: 'tip-row' },
+      el('span', { class: 'key line', style: color ? `background:${color}` : 'visibility:hidden' }),
+      el('strong', {}, value), el('span', { class: 'muted' }, name))));
+  tip.hidden = false;
+  const { width, height } = tip.getBoundingClientRect();
+  tip.style.left = `${Math.max(8, Math.min(at.x + 14, innerWidth - width - 8))}px`;
+  tip.style.top = `${Math.max(8, Math.min(at.y + 14, innerHeight - height - 8))}px`;
+}
+const hideTip = () => { tip.hidden = true; };
+const pointer = event => ({ x: event.clientX, y: event.clientY });
+
+// ---- Shared chart pieces ----
+
+function legend(box, items, shape) {
+  box.replaceChildren(...items.map(([name, color]) =>
+    el('span', { class: 'legend-item' }, el('span', { class: `key ${shape}`, style: `background:${color}` }), name)));
+}
+
+function table(headers, rows) {
+  return el('table', {},
+    el('thead', {}, el('tr', {}, ...headers.map(h => el('th', { scope: 'col' }, h)))),
+    el('tbody', {}, ...rows.map(row => el('tr', {}, ...row.map((cell, i) =>
+      i === 0 ? el('th', { scope: 'row' }, cell) : el('td', {}, cell))))));
+}
+
+function niceScale(top) {
+  const raw = Math.max(top, 1) / 4;
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const step = Math.max(1, [1, 2, 5, 10].map(m => m * power).find(s => s >= raw));
+  const max = Math.max(step, Math.ceil(top / step) * step);
+  const ticks = [];
+  for (let t = 0; t <= max; t += step) ticks.push(t);
+  return { max, ticks };
+}
+
+function timeTicks(from, to, width) {
+  const hour = 36e5, dayMs = 24 * hour;
+  const step = [hour, 3 * hour, 6 * hour, 12 * hour, dayMs, 2 * dayMs, 5 * dayMs, 7 * dayMs]
+    .find(s => (to - from) / s <= width / 72) ?? 7 * dayMs;
+  const t = new Date(from);
+  if (step < dayMs) { const h = step / hour; t.setMinutes(0, 0, 0); t.setHours(Math.ceil(t.getHours() / h) * h); }
+  else t.setHours(0, 0, 0, 0);
+  const ticks = [];
+  for (; t <= to; step < dayMs ? t.setHours(t.getHours() + step / hour) : t.setDate(t.getDate() + step / dayMs))
+    if (t >= from) ticks.push(new Date(t));
+  const label = step < dayMs
+    ? d => d.toLocaleTimeString([], { hour: 'numeric' })
+    : d => d.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return ticks.map(d => [d, label(d)]);
+}
+
+// ---- Connections: a meter per plan window, coloured by how much is left. ----
+
+function renderConnections(data, colors) {
+  const box = $('connections');
+  if (!data.connections.length) {
+    box.replaceChildren(el('p', { class: 'muted' }, data.checkedAt ? 'No connections are configured.' : 'Checking allowances…'));
+    return;
+  }
+  box.replaceChildren(...data.connections.map(c => {
+    const [kind, mark, text] = c.status === 'available' ? ['good', '✓', 'Available']
+      : ['billing disabled', 'key unavailable'].includes(c.status) ? ['off', '–', sentence(c.status)]
+      : ['warning', '!', sentence(c.status) + (c.retryAt ? ` until ${when(c.retryAt)}` : '')];
+    return el('article', { class: 'card' },
+      el('div', { class: 'head' },
+        el('span', { class: 'swatch', style: `background:${colors.get(c.id).color}` }),
+        el('strong', {}, c.id),
+        el('span', { class: 'muted' }, c.model + (c.metered ? ' · metered' : ''))),
+      el('div', { class: 'status' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), text),
+      c.limits.length
+        ? el('div', { class: 'meters' }, ...c.limits.flatMap(meter))
+        : el('p', { class: 'muted small' }, 'No allowance reported yet.'));
+  }));
+}
+
+function meter(limit) {
+  const name = el('span', { class: 'name' }, limit.name);
+  const reset = limit.resetsAt ? el('span', { class: 'reset muted' }, `Resets ${when(limit.resetsAt)}`) : null;
+  if (limit.unit !== 'Percent') {
+    const unit = { Requests: 'requests', Tokens: 'tokens', Credits: 'credits' }[limit.unit] ?? '';
+    return [name, el('span'), el('span', { class: 'figure' }, `${count(limit.remaining)} ${unit} left`), reset].filter(Boolean);
+  }
+  const left = Math.max(0, Math.min(100, limit.remaining));
+  const level = left <= 0 ? 'critical' : left <= 20 ? 'warning' : 'accent';
+  return [name,
+    el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0,
+      'aria-valuemax': 100, 'aria-valuenow': left, 'aria-label': `${limit.name}: ${percent(left)} left` },
+      el('span', { style: `width:${left}%` })),
+    el('span', { class: 'figure' }, `${percent(left)} left`), reset].filter(Boolean);
+}
+
+// ---- Usage tiles ----
+
+function renderTiles(data) {
+  // A total stays unknown when no connection reported that figure.
+  const sum = key => data.usage.some(row => row[key] != null)
+    ? data.usage.reduce((total, row) => total + (row[key] ?? 0), 0) : null;
+  const tokens = n => n == null ? '–' : compact.format(n);
+  const input = sum('inputTokens'), output = sum('outputTokens');
+  const { sent, answered } = data.prompts;
+  const tile = (label, value, note) =>
+    el('div', { class: 'card tile' }, el('div', { class: 'label' }, label), el('div', { class: 'value' }, value),
+      note && el('div', { class: 'muted small' }, note));
+  $('tiles').replaceChildren(
+    tile('Prompts', count(sent)),
+    tile('Answered', sent ? percent(100 * answered / sent) : '–', sent ? `${count(answered)} of ${count(sent)}` : null),
+    tile('Tokens', tokens(input == null && output == null ? null : (input ?? 0) + (output ?? 0)),
+      `${tokens(input)} in · ${tokens(output)} out`),
+    tile('Billed', usd(sum('costUsd')), 'Reported by metered connections'),
+    tile('API-equivalent value', usd(sum('apiEquivalentUsd')), 'Covered by plans, where reported'));
+}
+
+// ---- Answers: stacked columns per hour or day ----
+
+function periods(data) {
+  const list = [], now = new Date();
+  for (const t = new Date(data.since); t <= now; data.hourly ? t.setHours(t.getHours() + 1) : t.setDate(t.getDate() + 1))
+    list.push(data.hourly
+      ? { key: `${day(t)}T${pad(t.getHours())}`, label: t.toLocaleString([], { weekday: 'short', hour: 'numeric' }),
+          short: t.toLocaleTimeString([], { hour: 'numeric' }) }
+      : { key: day(t), label: t.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }),
+          short: t.toLocaleDateString([], { month: 'short', day: 'numeric' }) });
+  return list;
+}
+
+function renderAnswers(data, colors) {
+  const box = $('answers');
+  const values = new Map();
+  for (const point of data.answers) {
+    const { series } = colors.get(point.connection);
+    const row = values.get(point.bucket) ?? new Map();
+    values.set(point.bucket, row.set(series, (row.get(series) ?? 0) + point.value));
+  }
+  const used = new Set([...values.values()].flatMap(row => [...row.keys()]));
+  const series = [...new Map([...colors.values()].map(c => [c.series, c.color]))].filter(([name]) => used.has(name));
+  if (!series.length) {
+    legend($('answers-legend'), [], 'rect');
+    box.replaceChildren(el('p', { class: 'empty muted' },
+      `No answers in this period. Send prompts to ${location.origin}/v1 to see them here.`));
+    $('answers-table').replaceChildren();
+    return;
+  }
+  const list = periods(data);
+  const value = (key, name) => values.get(key)?.get(name) ?? 0;
+  legend($('answers-legend'), series, 'rect');
+  columns(box, list, series, value);
+  $('answers-table').replaceChildren(table(['Period', ...series.map(([name]) => name), 'Total'],
+    list.map(p => [p.label, ...series.map(([name]) => count(value(p.key, name))),
+      count(series.reduce((t, [name]) => t + value(p.key, name), 0))])));
+}
+
+function columns(box, list, series, value) {
+  const width = Math.max(box.clientWidth, 320), top = 8, plotH = 200, axisH = 28, left = 44, right = 8;
+  const plotW = width - left - right, band = plotW / list.length, barW = Math.max(2, Math.min(24, band * 0.6));
+  const totals = list.map(p => series.reduce((t, [name]) => t + value(p.key, name), 0));
+  const { max, ticks } = niceScale(Math.max(...totals));
+  const y = v => top + plotH - v / max * plotH;
+  const root = svg('svg', { width, height: top + plotH + axisH, class: 'chart', role: 'img',
+    'aria-label': 'Answers by connection over time. The table below lists every value.' });
+  for (const t of ticks) {
+    svg('line', { x1: left, x2: width - right, y1: y(t), y2: y(t), class: t ? 'grid' : 'axis' }, root);
+    svg('text', { x: left - 8, y: y(t), class: 'tick', 'text-anchor': 'end', 'dominant-baseline': 'middle' }, root, count(t));
+  }
+  const wash = svg('rect', { y: top, width: band, height: plotH, class: 'wash', visibility: 'hidden' }, root);
+  const every = Math.ceil(list.length / Math.max(1, Math.floor(plotW / 64)));
+  list.forEach((p, i) => {
+    const x = left + i * band + (band - barW) / 2;
+    const parts = series.filter(([name]) => value(p.key, name) > 0);
+    let below = 0;
+    parts.forEach(([name, color], j) => {
+      // A 2px surface gap separates stacked parts; only the top part gets a rounded end.
+      const bottom = y(below) - (j ? 2 : 0), h = Math.max(1, bottom - y(below + value(p.key, name)));
+      below += value(p.key, name);
+      if (j < parts.length - 1) svg('rect', { x, y: bottom - h, width: barW, height: h, fill: color }, root);
+      else svg('path', { d: roundedTop(x, bottom - h, barW, h, 4), fill: color }, root);
+    });
+    if (i % every === 0)
+      svg('text', { x: left + i * band + band / 2, y: top + plotH + 18, class: 'tick', 'text-anchor': 'middle' }, root, p.short);
+    const hit = svg('rect', { x: left + i * band, y: top, width: band, height: plotH, class: 'hit', tabindex: 0,
+      'aria-label': `${p.label}: ${count(totals[i])} answers` }, root);
+    const show = at => {
+      wash.setAttribute('x', left + i * band);
+      wash.setAttribute('visibility', 'visible');
+      showTip(at, p.label, [...series.map(([name, color]) => [color, name, count(value(p.key, name))]),
+        [null, 'total', count(totals[i])]]);
+    };
+    const hide = () => { wash.setAttribute('visibility', 'hidden'); hideTip(); };
+    hit.addEventListener('pointermove', event => show(pointer(event)));
+    hit.addEventListener('pointerleave', hide);
+    hit.addEventListener('focus', () => { const r = hit.getBoundingClientRect(); show({ x: r.right, y: r.top }); });
+    hit.addEventListener('blur', hide);
+  });
+  box.replaceChildren(root);
+}
+
+function roundedTop(x, y, w, h, r) {
+  r = Math.min(r, h, w / 2);
+  return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
+}
+
+// ---- Plan allowance: one line per subscription, with a crosshair ----
+
+function renderAllowance(data, colors) {
+  const box = $('allowance');
+  const byConnection = new Map();
+  for (const point of data.allowance) {
+    const list = byConnection.get(point.connection) ?? [];
+    byConnection.set(point.connection, list);
+    list.push({ key: point.bucket, t: local(point.bucket), v: point.value });
+  }
+  const series = [...colors.keys()].filter(id => byConnection.has(id))
+    .map(id => ({ name: id, color: colors.get(id).color, points: byConnection.get(id) }));
+  if (!series.length) {
+    legend($('allowance-legend'), [], 'line');
+    box.replaceChildren(el('p', { class: 'empty muted' }, 'No plan allowance readings in this period yet.'));
+    $('allowance-table').replaceChildren();
+    return;
+  }
+  legend($('allowance-legend'), series.map(s => [s.name, s.color]), 'line');
+  lines(box, series, new Date(data.since), new Date());
+  const keys = [...new Set(series.flatMap(s => s.points.map(p => p.key)))].sort();
+  const lookup = new Map(series.map(s => [s.name, new Map(s.points.map(p => [p.key, p.v]))]));
+  $('allowance-table').replaceChildren(table(['Time', ...series.map(s => s.name)],
+    keys.map(key => [local(key).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+      ...series.map(s => lookup.get(s.name).has(key) ? `${percent(lookup.get(s.name).get(key))} left` : '–')])));
+}
+
+function lines(box, series, from, to) {
+  const width = Math.max(box.clientWidth, 320), top = 12, plotH = 200, axisH = 28, left = 44;
+  const y = v => top + plotH - Math.max(0, Math.min(100, v)) / 100 * plotH;
+  // Name each line at its end, unless the ends crowd each other; the legend and tooltip cover that case.
+  const ends = series.map(s => y(s.points.at(-1).v)).sort((a, b) => a - b);
+  const labelled = series.length <= 4 && ends.every((v, i) => i === 0 || v - ends[i - 1] >= 14);
+  const right = labelled ? 150 : 12, plotW = width - left - right;
+  const x = t => left + (t - from) / (to - from) * plotW;
+  const root = svg('svg', { width, height: top + plotH + axisH, class: 'chart', role: 'img',
+    'aria-label': 'Plan allowance left over time. The table below lists every reading.' });
+  for (const t of [0, 25, 50, 75, 100]) {
+    svg('line', { x1: left, x2: left + plotW, y1: y(t), y2: y(t), class: t ? 'grid' : 'axis' }, root);
+    svg('text', { x: left - 8, y: y(t), class: 'tick', 'text-anchor': 'end', 'dominant-baseline': 'middle' }, root, `${t}%`);
+  }
+  for (const [d, label] of timeTicks(from, to, plotW))
+    svg('text', { x: x(d), y: top + plotH + 18, class: 'tick', 'text-anchor': 'middle' }, root, label);
+  const hair = svg('line', { y1: top, y2: top + plotH, class: 'crosshair', visibility: 'hidden' }, root);
+  for (const s of series) {
+    // Break the line where readings stop, such as while the app was closed.
+    const gaps = s.points.slice(1).map((p, i) => p.t - s.points[i].t).sort((a, b) => a - b);
+    const limit = Math.max(3 * (gaps[Math.floor(gaps.length / 2)] ?? 0), 10 * 60e3);
+    const d = s.points.map((p, i) => `${i === 0 || p.t - s.points[i - 1].t > limit ? 'M' : 'L'}${x(p.t).toFixed(1)},${y(p.v).toFixed(1)}`).join('');
+    svg('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, root);
+    const last = s.points.at(-1);
+    svg('circle', { cx: x(last.t), cy: y(last.v), r: 4, fill: s.color, stroke: 'var(--surface)', 'stroke-width': 2 }, root);
+    if (labelled)
+      svg('text', { x: x(last.t) + 10, y: y(last.v), class: 'end-label', 'dominant-baseline': 'middle' }, root,
+        `${s.name} ${percent(last.v)}`);
+  }
+  const keys = [...new Set(series.flatMap(s => s.points.map(p => p.key)))].sort();
+  const times = keys.map(local);
+  const lookup = new Map(series.map(s => [s.name, new Map(s.points.map(p => [p.key, p.v]))]));
+  const overlay = svg('rect', { x: left, y: top, width: plotW, height: plotH, class: 'hit', tabindex: 0,
+    'aria-label': 'Plan allowance readings. Use the left and right arrow keys to move between them.' }, root);
+  let index = keys.length - 1;
+  const show = at => {
+    const t = times[index];
+    hair.setAttribute('x1', x(t));
+    hair.setAttribute('x2', x(t));
+    hair.setAttribute('visibility', 'visible');
+    showTip(at ?? (() => { const r = root.getBoundingClientRect(); return { x: r.left + x(t), y: r.top + top }; })(),
+      t.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }),
+      series.map(s => [s.color, s.name, lookup.get(s.name).has(keys[index]) ? `${percent(lookup.get(s.name).get(keys[index]))} left` : '–']));
+  };
+  const hide = () => { hair.setAttribute('visibility', 'hidden'); hideTip(); };
+  overlay.addEventListener('pointermove', event => {
+    const at = from.getTime() + (event.clientX - root.getBoundingClientRect().left - left) / plotW * (to - from);
+    index = times.reduce((best, t, i) => Math.abs(t - at) < Math.abs(times[best] - at) ? i : best, 0);
+    show(pointer(event));
+  });
+  overlay.addEventListener('pointerleave', hide);
+  overlay.addEventListener('focus', () => show());
+  overlay.addEventListener('blur', hide);
+  overlay.addEventListener('keydown', event => {
+    if (event.key === 'ArrowLeft') index = Math.max(0, index - 1);
+    else if (event.key === 'ArrowRight') index = Math.min(keys.length - 1, index + 1);
+    else return;
+    event.preventDefault();
+    show();
+  });
+  box.replaceChildren(root);
+}
+
+// ---- Per-connection table ----
+
+function renderBreakdown(data, colors) {
+  const order = [...colors.keys()];
+  const rows = [...data.usage].sort((a, b) => order.indexOf(a.connection) - order.indexOf(b.connection));
+  $('breakdown').replaceChildren(rows.length
+    ? table(['Connection', 'Answers', 'Failed', 'Skipped', 'Tokens in', 'Tokens out', 'Billed', 'API value', 'Avg time'],
+      rows.map(r => [
+        el('span', { class: 'row-name' }, el('span', { class: 'swatch', style: `background:${colors.get(r.connection).color}` }), r.connection),
+        count(r.answers), count(r.failures), count(r.skips), count(r.inputTokens), count(r.outputTokens),
+        usd(r.costUsd), usd(r.apiEquivalentUsd), seconds(r.averageMs)]))
+    : el('p', { class: 'empty muted' }, 'No attempts in this period.'));
+}
+
+// ---- Page ----
+
+function render() {
+  const data = state.data;
+  const colors = colorsFor(data);
+  $('checked').textContent = data.checkedAt ? `Allowances checked ${when(data.checkedAt)}` : 'Checking allowances…';
+  $('error').hidden = !data.error;
+  $('error').textContent = data.error ?? '';
+  $('usage-title').textContent = `Usage, last ${data.days === 1 ? '24 hours' : `${data.days} days`}`;
+  for (const button of document.querySelectorAll('[data-days]'))
+    button.setAttribute('aria-pressed', String(Number(button.dataset.days) === state.days));
+  renderConnections(data, colors);
+  renderTiles(data);
+  renderAnswers(data, colors);
+  renderAllowance(data, colors);
+  renderBreakdown(data, colors);
+}
+
+async function load() {
+  // Keep the last render on screen, dimmed, while new data loads.
+  $('app').classList.add('loading');
+  try {
+    const response = await fetch(`/api/dashboard?days=${state.days}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    state.data = await response.json();
+    render();
+  } catch (error) {
+    $('error').hidden = false;
+    $('error').textContent = `Could not load the dashboard: ${error.message}`;
+  } finally {
+    $('app').classList.remove('loading');
+  }
+}
+
+$('endpoint').textContent = `${location.origin}/v1`;
+for (const button of document.querySelectorAll('[data-days]'))
+  button.addEventListener('click', () => {
+    state.days = Number(button.dataset.days);
+    localStorage.setItem('herrick-days', state.days);
+    load();
+  });
+$('check').addEventListener('click', async () => {
+  const button = $('check');
+  button.disabled = true;
+  button.textContent = 'Checking…';
+  try { await fetch('/api/check', { method: 'POST' }); }
+  finally {
+    button.disabled = false;
+    button.textContent = 'Check allowances now';
+  }
+  load();
+});
+let resizing;
+addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => state.data && render(), 150); });
+setInterval(load, 60000);
+load();
+</script>
+</body>
+</html>

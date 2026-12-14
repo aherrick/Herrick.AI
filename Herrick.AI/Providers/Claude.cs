@@ -1,0 +1,120 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ClaudeCode.Cli;
+
+namespace Herrick.AI.Providers;
+
+/// <summary>Anthropic's Messages API. Native batches use Message Batches.</summary>
+internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
+{
+    public string BatchRoot => "https://api.anthropic.com/v1/";
+    protected override string Url(Call call) => BatchRoot + "messages";
+    public override (string Name, string Value)[] Headers(string key) =>
+        [("x-api-key", key), ("anthropic-version", "2023-06-01")];
+
+    public override async Task<object> BodyAsync(Call call, CancellationToken ct)
+    {
+        var content = await call.PartsAsync(
+            text => new { type = "text", text },
+            image => new { type = "image", source = new { type = "base64", media_type = image.Mime, data = image.Data } }, ct);
+        return new
+        {
+            model = Model,
+            system = call.Prompt.Instructions,
+            messages = new[] { new { role = "user", content } },
+            max_tokens = call.MaxOutputTokens,
+            output_config = Effort == null && call.Schema == null ? null : new
+            {
+                effort = Effort,
+                format = call.Schema is not { } schema ? null : new { type = "json_schema", schema }
+            }
+        };
+    }
+
+    public override Reply Parse(JsonNode doc)
+    {
+        var text = (string?)doc["stop_reason"] is "end_turn" or "stop_sequence" ? TextOf(doc["content"]) : "";
+        var u = doc["usage"];
+        var cached = u?["cache_read_input_tokens"].Long();
+        // input_tokens leaves out cache reads and writes; add them for the whole prompt.
+        var input = u?["input_tokens"].Long() + (cached ?? 0) + (u?["cache_creation_input_tokens"].Long() ?? 0);
+        return new(text, (string?)doc["model"], u == null ? null : new(input, u["output_tokens"].Long(), cached));
+    }
+
+    public async Task<string> SubmitBatchAsync(BatchCall call, IReadOnlyList<(string Id, object Body)> requests,
+        CancellationToken ct)
+    {
+        var job = await call.PostAsync("messages/batches", new
+            { requests = requests.Select(r => new { custom_id = r.Id, @params = r.Body }) }, ct);
+        return call.SubmittedId(job, "id");
+    }
+
+    public Task<JsonNode> ReadBatchAsync(BatchCall call, string id, CancellationToken ct) =>
+        call.GetAsync("messages/batches/" + Uri.EscapeDataString(id), ct);
+
+    public BatchStatus BatchStatus(JsonNode job)
+    {
+        var state = job["processing_status"]?.ToString() ?? "unknown";
+        return new(state, state == "ended");
+    }
+
+    public async Task<IReadOnlyList<BatchReply>> ReadBatchResultsAsync(BatchCall call, BatchJob handle, JsonNode job,
+        CancellationToken ct)
+    {
+        var id = job["id"]?.ToString() ?? throw new JsonException("Missing batch ID.");
+        var rows = await call.LinesAsync("messages/batches/" + Uri.EscapeDataString(id) + "/results", ct);
+        return rows.Select(row =>
+        {
+            var key = row["custom_id"]?.ToString() ?? throw new JsonException("Missing result ID.");
+            var result = row["result"];
+            return result?["type"]?.ToString() == "succeeded" && result["message"] != null
+                ? new BatchReply(key, result["message"], null)
+                : new BatchReply(key, null, result?["error"]?["error"]?["type"]?.ToString() ??
+                    result?["type"]?.ToString() ?? "unknown error");
+        }).ToArray();
+    }
+}
+
+/// <summary>
+/// Claude Code signed in to a Claude plan, through ClaudeCode.Cli. Each answer and each failure reports the plan's
+/// windows, so they need no separate check.
+/// </summary>
+internal sealed class ClaudeCli(Route route) : Provider(route)
+{
+    // Any of these would make Claude Code bill an API account instead of the signed-in plan.
+    static readonly string[] Overrides = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"];
+
+    public override async Task<Reply> SendAsync(Call call, CancellationToken ct)
+    {
+        if (Overrides.Any(name => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))))
+            throw new Miss("Claude auth override present");
+        // Instructions replace Claude Code's own system prompt, which is written for coding.
+        var client = new ClaudeClient(new ClaudeOptions
+        {
+            Model = Model, Effort = Effort is { } effort ? (ClaudeEffort?)effort : null,
+            CliPath = Route.CliPath, Timeout = call.Timeout, SystemPrompt = call.Prompt.Instructions
+        });
+        var parts = call.Prompt.Parts.Select(p =>
+            p.ImagePath is { } path ? ClaudeContent.Image(path) : ClaudeContent.Text(p.Value!));
+        try
+        {
+            ClaudeResult result = call.Prompt.Schema is { } schema
+                ? await client.QueryAsync<JsonElement>(parts, schema, ct)
+                : await client.QueryAsync(parts, ct);
+            var u = result.Usage;
+            // CostUsd is the API price of the query. A plan does not charge it.
+            return new(result.Text, result.Model, new(u.TotalInputTokens, u.OutputTokens, u.CacheReadInputTokens,
+                ApiEquivalentUsd: u.CostUsd), Windows(result.RateLimits));
+        }
+        catch (ClaudeException e)
+        {
+            var windows = Windows(e.RateLimits);
+            throw new Miss(windows?.Any(w => w.Exhausted) == true ? "plan exhausted" : "Claude CLI error",
+                call.Later, windows);
+        }
+    }
+
+    static Limit[]? Windows(ClaudeRateLimits? limits) => limits?.Windows.Select(w => new Limit(w.Key.Replace('_', ' '),
+        Math.Clamp((1 - w.Value.Utilization) * 100, 0, 100), LimitUnit.Percent, w.Value.ResetsAt)).ToArray();
+}

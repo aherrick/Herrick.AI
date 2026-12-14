@@ -17,6 +17,9 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
-      - name: Debug build
-        shell: pwsh
-        run: ./build.ps1
+      # Includes the Windows tray app, which compiles here through EnableWindowsTargeting.
+      - name: Build
+        run: dotnet build Herrick.AI.slnx --configuration Debug
+      # The sample stands in for each signed-in CLI, so no provider is called.
+      - name: Offline checks
+        run: dotnet run --project Herrick.AI.Sample --no-build -- --test

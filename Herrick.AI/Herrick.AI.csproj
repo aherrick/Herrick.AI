@@ -3,15 +3,30 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>1.0.0-preview.1</Version>
-    <Description>Stateless AI client with provider failover, quota checks, and a cache per client.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <!-- The NuGet package. dotnet pack also makes a symbols package, and Source Link points debuggers at GitHub. -->
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+    <Authors>Andrew Herrick</Authors>
+    <Description>One client for the AI plans and keys you already have: Claude, ChatGPT and Codex, Gemini, Grok, Azure AI Foundry, Ollama and Foundry Local, through their command lines and APIs. It uses your plans first, moves on when one runs out or fails, and spends money only if you allow it.</Description>
+    <PackageTags>ai;llm;claude;openai;codex;gemini;grok;ollama;foundry;failover;quota</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/aherrick/Herrick.AI</PackageProjectUrl>
     <RepositoryUrl>https://github.com/aherrick/Herrick.AI</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="ClaudeCode.Cli" Version="0.3.0" />
     <PackageReference Include="JsonSchema.Net" Version="7.3.4" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.0" />
     <None Include="../ai.json" Pack="true" PackagePath="examples/" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <None Include="../LICENSE" Pack="true" PackagePath="/" />

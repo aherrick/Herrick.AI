@@ -1,271 +1,317 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Herrick.AI.Providers;
+using Json.Schema;
 
 namespace Herrick.AI;
 
+/// <summary>
+/// Sends each prompt to the first configured connection that can take it, and moves on when one is unavailable or
+/// fails. Plans and local models go first, in the order of your settings. Anything that bills per use (metered
+/// connections, and a plan's paid overage) goes last, again in your order, and only with allowMetered. Create one
+/// and keep it: it remembers cooldowns and allowances for its lifetime. Prompts never share history.
+/// </summary>
+/// <remarks>
+/// Allowances are known in two ways. Codex, Gemini CLI and Grok CLI can be checked for free, so a reading older than
+/// a minute is refreshed before they are tried. Everything else reports what is left in its answers and errors, such
+/// as rate-limit headers. Either way, an exhausted connection waits until its reported reset. Nothing is estimated.
+/// </remarks>
 public sealed partial class HerrickAI
 {
-    static readonly HttpClient Shared = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
-        { Timeout = Timeout.InfiniteTimeSpan };
+    // A free check starts a CLI, so a reading is reused for this long unless a reported reset passes first.
+    static readonly TimeSpan QuotaCacheTime = TimeSpan.FromSeconds(60);
+    static readonly TimeSpan QuotaCheckTimeout = TimeSpan.FromSeconds(8);
+    static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    }) { Timeout = Timeout.InfiniteTimeSpan };
+
     readonly Settings settings;
-    readonly Provider[] providers;
+    readonly Connection[] connections;
     readonly HttpClient http;
     readonly TextLog? file;
-    public string? LogPath => file?.PathToday;
-    public string? LogError => file?.Error;
-    readonly ConcurrentDictionary<string, DateTimeOffset> blocked = new();
     readonly ConcurrentDictionary<Type, TypedSchema> schemas = new();
 
-    // Optional preflight for an application's own spend ledger or account quota snapshot.
+    /// <summary>Uses ai.json from the working directory, or else from beside the app.</summary>
+    public HerrickAI() : this(Settings.Load()) { }
+
+    /// <summary>Uses these settings. Pass an <see cref="HttpClient"/> only to route API calls through your own.</summary>
+    public HerrickAI(Settings settings, HttpClient? http = null)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        this.settings = settings;
+        connections = settings.Routes().Select(route => new Connection(Provider.Create(route))).ToArray();
+        this.http = http ?? SharedHttp;
+        FetchQuota = settings.FetchQuota;
+        if (settings.LogToFile) file = new TextLog(settings.LogDirectory, () => Now);
+    }
+
+    /// <summary>Your own check before each attempt, such as a spending ledger. Return false to skip that route.</summary>
     public Func<Route, bool>? CanUse { get; set; }
+    /// <summary>Called just before a connection is sent a prompt.</summary>
     public Action<Route>? OnAttemptStarting { get; set; }
-    public Action<Attempt>? Log { get; set; }
+    /// <summary>Called for every skip, failure and answer, including batch work.</summary>
+    public Action<Attempt>? OnAttempt { get; set; }
+    /// <summary>Read free allowances before trying a connection. Starts from settings.</summary>
     public bool FetchQuota { get; set; }
+    /// <summary>The clock for cooldowns and resets. Replace it only in tests.</summary>
     public TimeProvider Clock { get; init; } = TimeProvider.System;
+    /// <summary>Today's diagnostic log, when logToFile is on.</summary>
+    public string? LogPath => file?.PathToday;
+    /// <summary>Why the diagnostic log could not be written, if it could not.</summary>
+    public string? LogError => file?.Error;
+
     DateTimeOffset Now => Clock.GetUtcNow();
     DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
 
-    public HerrickAI() : this(Settings.Load()) { }
-
-    public async Task<CodexUsage> GetCodexUsageAsync(bool refresh = false, CancellationToken ct = default)
-    {
-        var provider = providers.OfType<OpenAIProvider>().FirstOrDefault(p => p.Route.Mode == "local")
-            ?? throw new InvalidOperationException("Configure openai.local to read its Codex allowance.");
-        try { return await CodexQuotaAsync(provider, refresh, ct); }
-        catch (Miss error) { throw new InvalidOperationException(error.Message, error); }
-    }
-
-    async Task<CodexUsage> CodexQuotaAsync(OpenAIProvider provider, bool refresh, CancellationToken ct,
-        string? requestId = null)
-    {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(8));
-        using var cli = new CliCall(new Request([]), settings, Clock);
-        var usage = await provider.GetUsageAsync(cli, Now, refresh, timeout.Token);
-        file?.Write(requestId ?? Guid.NewGuid().ToString("N"), "quota", new { provider.Route.Id, usage });
-        return usage;
-    }
-
-    public HerrickAI(Settings config, HttpClient? http = null)
-    {
-        settings = config;
-        if (config.LogToFile) file = new TextLog(config.LogDirectory, () => Now);
-        FetchQuota = config.FetchQuota;
-        providers = config.GetRoutes().Select(Provider.Create).ToArray();
-        this.http = http ?? Shared;
-    }
-
+    /// <summary>Sends a prompt to the first connection that can answer it.</summary>
+    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
     public Task<Result> QueryAsync(string prompt, CancellationToken ct = default) =>
-        QueryAsync(new Request([new(Text: prompt)]), ct);
+        SendAsync(Prompt.From(prompt), null, ct);
 
+    /// <summary>Sends a prompt followed by images (JPEG, PNG or WebP files) to the first connection that can answer it.</summary>
+    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
     public Task<Result> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        QueryAsync(new Request([new(Text: prompt), .. images.Select(path => new Part(ImagePath: path))]), ct);
+        SendAsync(Prompt.From(prompt, images), null, ct);
 
-    public Task<Result<T>> QueryAsync<T>(string prompt, CancellationToken ct = default) =>
-        QueryTypedAsync<T>(prompt, [], ct);
-
-    public Task<Result<T>> QueryAsync<T>(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        QueryTypedAsync<T>(prompt, images, ct);
-
-    async Task<Result<T>> QueryTypedAsync<T>(string prompt, IEnumerable<string> images, CancellationToken ct)
+    /// <summary>
+    /// Sends text and images in your order, with any instructions and JSON schema, to the first connection that can
+    /// answer it. With a schema, only an answer that matches it comes back.
+    /// </summary>
+    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
+    public Task<Result> QueryAsync(Prompt prompt, CancellationToken ct = default)
     {
-        ct.ThrowIfCancellationRequested();
-        var schema = schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));
+        ArgumentNullException.ThrowIfNull(prompt);
+        return SendAsync(prompt, prompt.Schema is { } schema ? Contract(schema) : null, ct);
+    }
+
+    /// <summary>Asks for a <typeparamref name="T"/>: its JSON schema is sent where supported, and the answer validated.</summary>
+    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
+    public Task<Result<T>> QueryAsync<T>(string prompt, CancellationToken ct = default) =>
+        QueryAsync<T>(Prompt.From(prompt), ct);
+
+    /// <summary>Asks for a <typeparamref name="T"/> about a prompt followed by images.</summary>
+    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
+    public Task<Result<T>> QueryAsync<T>(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
+        QueryAsync<T>(Prompt.From(prompt, images), ct);
+
+    /// <summary>Asks for a <typeparamref name="T"/> about text and images in your order. Leave the prompt's schema out.</summary>
+    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
+    public async Task<Result<T>> QueryAsync<T>(Prompt prompt, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(prompt);
+        if (prompt.Schema != null) throw new ArgumentException("Leave Schema out when asking for a type: the type is the schema.");
+        var schema = Schema<T>();
         T data = default!;
-        var result = await QueryAsync(new Request(
-            [new(Text: prompt), .. images.Select(path => new Part(ImagePath: path))], schema.Json), ct,
-            json => data = schema.Read<T>(json));
+        var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), ct);
         return new(result, data);
     }
 
-    async Task<Result> QueryAsync(Request request, CancellationToken ct, Action<string>? read = null)
+    /// <summary>
+    /// What each connection has left, in route order, without sending a prompt. Free checks run when their reading
+    /// is over a minute old, or always with <paramref name="refresh"/>. Other connections show what their last
+    /// answer reported. Call it on a timer to keep a dashboard current.
+    /// </summary>
+    public async Task<IReadOnlyList<Availability>> GetAvailabilityAsync(bool refresh = false, CancellationToken ct = default)
+    {
+        var requestId = NewId();
+        await Task.WhenAll(connections.Where(c => ConfigSkip(c.Route) == null)
+            .Select(c => CheckQuotaAsync(c, requestId, refresh, ct)));
+        return connections.Select(c => new Availability(c.Route, Unavailable(c) ?? "available",
+            c.Wait(Now)?.Until, c.Limits ?? [], c.CheckedAt)).ToArray();
+    }
+
+    async Task<Result> SendAsync(Prompt prompt, Action<string>? read, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var images = Validate(request);
+        Validate(prompt);
+        var requestId = NewId();
         var attempts = new List<Attempt>();
-        var requestId = Guid.NewGuid().ToString("N");
-        foreach (var provider in providers)
+        // What you have goes first. Anything that bills waits for a second pass, in the same order.
+        var billed = new List<Connection>();
+        foreach (var connection in connections)
+            if (await TryAsync(connection, billed) is { } result) return result;
+        foreach (var connection in billed)
+            if (await TryAsync(connection, null) is { } result) return result;
+        ct.ThrowIfCancellationRequested();
+        throw new UnavailableException(attempts.ToArray());
+
+        // An answer, or null to move on. With a list to defer to, a connection that would bill goes there instead.
+        async Task<Result?> TryAsync(Connection connection, List<Connection>? defer)
         {
             ct.ThrowIfCancellationRequested();
-            var route = provider.Route;
-            var id = route.Id;
+            var route = connection.Route;
             var timer = new Stopwatch();
-
-            void Report(Attempt attempt)
+            void Report(string status, bool skipped = false, Usage? usage = null, string? model = null, string? repair = null)
             {
-                attempt = attempt with
-                {
-                    Provider = route.Provider, Mode = route.Mode,
-                    Model = attempt.Model ?? route.Model, Effort = route.Effort, Funding = route.Funding,
-                    ElapsedMilliseconds = attempt.Skipped ? null : timer.ElapsedMilliseconds,
-                    RequestId = requestId
-                };
+                var attempt = new Attempt(requestId, route.Id, status, skipped, route.Provider, route.Mode,
+                    model ?? route.Model, route.Effort, Bills(connection), skipped ? null : timer.ElapsedMilliseconds,
+                    connection.Wait(Now)?.Until, usage, connection.Limits, repair);
                 attempts.Add(attempt);
-                file?.Write(requestId, "attempt", attempt);
-                // A logger failure must never submit a completed request twice.
-                try { Log?.Invoke(attempt); } catch (Exception) { }
+                Record(requestId, "attempt", attempt);
             }
 
-            if (SkipReason(provider, images) is { } skip)
+            if (Unavailable(connection) is { } unavailable)
             {
-                Report(skip with { Skipped = true });
-                continue;
+                Report(unavailable, skipped: true);
+                return null;
             }
-
+            if (defer != null && Bills(connection))
+            {
+                defer.Add(connection);
+                return null;
+            }
+            if (CanUse?.Invoke(route) == false)
+            {
+                Report("preflight skipped", skipped: true);
+                return null;
+            }
             if (FetchQuota)
             {
-                var quota = await CheckQuotaAsync(provider, requestId, ct);
-                if (quota?.RetryAt is { } reset && reset > Now)
+                await CheckQuotaAsync(connection, requestId, force: false, ct);
+                if (connection.Wait(Now) is { } wait)
                 {
-                    Block(id, reset);
-                    Report(new(id, route.Provider == "openai" && route.Mode == "local"
-                        ? "Codex allowance exhausted" : "allowance exhausted", reset, Limits: quota.Limits, Skipped: true));
-                    continue;
+                    Report(wait.Reason, skipped: true);
+                    return null;
+                }
+                // The check can find a plan used up and running on paid overage.
+                if (defer != null && Bills(connection))
+                {
+                    defer.Add(connection);
+                    return null;
                 }
             }
 
-            file?.Write(requestId, "start", new { route.Id, route.Model, route.Effort, route.Funding });
-            try { OnAttemptStarting?.Invoke(route); } catch (Exception) { }
-            timer.Start();
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
-            var token = timeout.Token;
-            Reply? answer = null;
+            Reply? reply = null;
             try
             {
-                answer = await SendAsync(provider, request, token);
-                token.ThrowIfCancellationRequested();
+                using var call = new Call(http, settings, Clock, prompt, Key(route));
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(call.Timeout);
+                file?.Write(requestId, "start", new { route.Id, route.Model, route.Effort, Metered = Bills(connection) });
+                try { OnAttemptStarting?.Invoke(route); } catch (Exception) { }
+                timer.Start();
+                reply = await connection.Provider.SendAsync(call, timeout.Token);
+                timeout.Token.ThrowIfCancellationRequested();
                 timer.Stop();
-                if (answer.Limits == null && FetchQuota && route.Mode == "local")
-                    answer = answer with { Limits = await ReadQuotaAsync(provider, request, ct) };
-                provider.RememberQuota(answer.Limits, Now, Later);
-                ct.ThrowIfCancellationRequested();
-                if (answer.Reset is { } reset) Block(id, reset);
-                if (string.IsNullOrWhiteSpace(answer.Text)) throw new Miss("empty response");
+                if (reply.Limits != null) connection.Remember(reply.Limits, false, Now, Later);
+                if (string.IsNullOrWhiteSpace(reply.Text)) throw new Miss("empty response");
                 CleanJson? clean = null;
                 if (read != null)
                 {
-                    clean = JsonRepair.Read(answer.Text);
+                    clean = JsonRepair.Read(reply.Text);
                     read(clean.Text);
                 }
-                Report(new(id, "ok", answer.Reset, answer.Usage, answer.Limits, Model: answer.Model, JsonRepair: clean?.Repair));
-                return new Result(answer.Text, route, answer.Model ?? route.Model, attempts.ToArray(), repair =>
-                    file?.Write(requestId, "json", new { repair }), clean);
+                Report("ok", usage: reply.Usage, model: reply.Model, repair: clean?.Repair);
+                return new Result(reply.Text, route, reply.Model ?? route.Model, attempts.ToArray(),
+                    repair => file?.Write(requestId, "json", new { repair }), clean);
             }
-            catch (Miss error)
+            catch (Miss miss)
             {
                 timer.Stop();
-                var until = error.Until;
-                var limits = error.Limits ?? answer?.Limits;
-                if (limits == null && FetchQuota && error.Message == "CLI limit")
-                    limits = await ReadQuotaAsync(provider, request, ct);
-                provider.RememberQuota(limits, Now, error.Until ?? Later);
-                if (error.Message is "CLI limit" or "plan exhausted" or "HTTP 429")
-                {
-                    var quotaReset = ProviderQuota.From(limits, Now, error.Until ?? Later).RetryAt;
-                    if (quotaReset > until || until == null) until = quotaReset ?? until;
-                }
-                if (until is { } reset) Block(id, reset);
-                Report(new(id, error.Message, until, answer?.Usage ?? error.Usage, limits, Model: answer?.Model));
+                // An exhausted limit without its own reset waits for the failure's Retry-After, when there is one.
+                if (miss.Limits != null) connection.Remember(miss.Limits, false, Now, miss.RetryAt ?? Later);
+                else if (miss.Limited && FetchQuota) await CheckQuotaAsync(connection, requestId, force: true, ct);
+                if (miss.RetryAt is { } until) connection.CoolDown(until, miss.Message);
+                Report(miss.Message, usage: reply?.Usage ?? miss.Usage, model: reply?.Model);
             }
-            catch (JsonException) { Report(new(id, "invalid JSON", null, answer?.Usage, answer?.Limits)); }
-            catch (Exception ex) when (ex is HttpRequestException or TimeoutException or
-                OperationCanceledException or System.ComponentModel.Win32Exception or IOException)
+            catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException
+                or ArgumentOutOfRangeException)
             {
-                ct.ThrowIfCancellationRequested();
-                var retry = Later;
-                Block(id, retry);
-                Report(new(id, ex is TimeoutException or OperationCanceledException
-                    ? "timeout" : "transport unavailable", retry));
+                timer.Stop();
+                Report(e is JsonException ? "invalid JSON" : "unexpected response", usage: reply?.Usage, model: reply?.Model);
             }
-        }
-        ct.ThrowIfCancellationRequested();
-        throw new UnavailableException(attempts.ToArray());
-    }
-
-    void Block(string id, DateTimeOffset until) =>
-        blocked.AddOrUpdate(id, until, (_, old) => old > until ? old : until);
-
-    async Task<ProviderQuota?> CheckQuotaAsync(Provider provider, string requestId, CancellationToken ct)
-    {
-        try
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(8));
-            using var cli = new CliCall(new Request([]), settings, Clock);
-            var quota = await provider.CheckQuotaAsync(cli, timeout.Token);
-            if (provider.SupportsQuotaQuery || quota != null)
-                file?.Write(requestId, "quota", new { provider.Route.Id,
-                    status = quota?.Limits == null ? "unavailable" : "available",
-                    quota?.CheckedAt, quota?.Limits, quota?.RetryAt });
-            return quota;
-        }
-        catch (Exception) when (!ct.IsCancellationRequested)
-        {
-            file?.Write(requestId, "quota", new { provider.Route.Id, status = "unavailable" });
+            catch (Exception e) when (e is HttpRequestException or TimeoutException or OperationCanceledException
+                or System.ComponentModel.Win32Exception or IOException)
+            {
+                timer.Stop();
+                ct.ThrowIfCancellationRequested();
+                var status = e is TimeoutException or OperationCanceledException ? "timeout" : "transport unavailable";
+                connection.CoolDown(Later, status);
+                Report(status);
+            }
             return null;
         }
     }
 
-    async Task<Limit[]?> ReadQuotaAsync(Provider provider, Request request, CancellationToken ct)
+    /// <summary>Whether a prompt sent now would cost money: a metered connection, or a plan on paid overage.</summary>
+    bool Bills(Connection connection) => connection.Route.Metered || connection.InOverage(Now);
+
+    /// <summary>Why a connection cannot be tried now, or null. Never sends anything.</summary>
+    string? Unavailable(Connection connection) => ConfigSkip(connection.Route) ?? connection.Wait(Now)?.Reason;
+
+    string? ConfigSkip(Route route) =>
+        route.Metered && !settings.AllowMetered ? "billing disabled" :
+        route.KeyEnv != null && Key(route).Length == 0 ? "key unavailable" : null;
+
+    static string Key(Route route) =>
+        route.KeyEnv is { } name ? Environment.GetEnvironmentVariable(name)?.Trim() ?? "" : "";
+
+    /// <summary>
+    /// Refreshes a free allowance reading when due, or always with <paramref name="force"/>. A failed check records
+    /// an unknown allowance, which still permits a normal attempt.
+    /// </summary>
+    async Task CheckQuotaAsync(Connection connection, string requestId, bool force, CancellationToken ct)
     {
-        // Quota reporting has its own deadline. A failed lookup must never retry a completed prompt.
+        if (connection.Provider is not IQuotaCheck check) return;
+        await connection.CheckGate.WaitAsync(ct);
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(8));
-            using var cli = new CliCall(request, settings, Clock);
-            return await provider.ReadQuotaAsync(cli, timeout.Token);
+            if (!force && !connection.CheckDue(Now, QuotaCacheTime)) return;
+            Quota? quota = null;
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(QuotaCheckTimeout);
+                using var call = new Call(http, settings, Clock, Prompt.None);
+                quota = await check.ReadQuotaAsync(call, timeout.Token);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested) { }
+            // Paid overage is metered use, so it keeps an exhausted plan open only with allowMetered.
+            connection.Remember(quota?.Limits ?? [], quota?.Overage == true && settings.AllowMetered, Now, Later);
+            file?.Write(requestId, "quota", new { connection.Route.Id, status = quota == null ? "unavailable" : "available",
+                limits = quota?.Limits, retryAt = connection.Wait(Now)?.Until });
         }
-        catch (Exception) when (!ct.IsCancellationRequested) { return null; }
+        finally { connection.CheckGate.Release(); }
     }
 
-    Attempt? SkipReason(Provider provider, bool images)
+    void Record(string requestId, string kind, Attempt attempt, object? details = null)
     {
-        var route = provider.Route;
-        if (!settings.AllowMetered && (route.Funding == "metered" ||
-            route.Funding == "credits" && !route.OverageBlocked))
-            return new(route.Id, "billing disabled");
-        if (images && !provider.SupportsImages) return new(route.Id, "text only");
-        if (blocked.TryGetValue(route.Id, out var until) && until > Now)
-            return new(route.Id, "cooldown", until);
-        if (CanUse?.Invoke(route) == false) return new(route.Id, "preflight skipped");
-        if (route.Mode == "api" && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(route.KeyEnv!)))
-            return new(route.Id, "key unavailable");
-        return null;
+        file?.Write(requestId, kind, details ?? attempt);
+        // A failing callback must never cause a completed request to be sent again.
+        try { OnAttempt?.Invoke(attempt); } catch (Exception) { }
     }
 
-    async Task<Reply> SendAsync(Provider provider, Request request, CancellationToken ct)
+    TypedSchema Schema<T>() => schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));
+
+    /// <summary>Checks answers against a schema you wrote. A mismatch is a failure, so the next connection is tried.</summary>
+    static Action<string> Contract(string schema)
     {
-        if (provider.UsesHttp)
+        JsonSchema contract;
+        try { contract = JsonSchema.FromText(schema); }
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
-            var key = provider.Route.KeyEnv is { } name ? Environment.GetEnvironmentVariable(name)?.Trim() : "";
-            if (provider.Route.Mode == "api" && string.IsNullOrEmpty(key)) throw new Miss("key unavailable");
-            var api = new ApiCall(http, request, key ?? "", settings, Clock);
-            return await provider.QueryApiAsync(api, ct);
+            throw new ArgumentException("Schema is not a valid JSON schema.", nameof(schema), e);
         }
-
-        using var cli = new CliCall(request, settings, Clock);
-        return await provider.QueryLocalAsync(cli, ct);
+        return json =>
+        {
+            if (!contract.Evaluate(JsonNode.Parse(json)).IsValid) throw new Miss("schema mismatch");
+        };
     }
 
-    static bool Validate(Request request)
+    static string NewId() => Guid.NewGuid().ToString("N");
+
+    static void Validate(Prompt prompt)
     {
-        if (request.Parts.All(p => p.ImagePath == null && string.IsNullOrWhiteSpace(p.Text)))
+        if (prompt.Parts.Any(p => p == null)) throw new ArgumentException("A prompt part is null.");
+        if (prompt.Parts.All(p => p.ImagePath == null && string.IsNullOrWhiteSpace(p.Value)))
             throw new ArgumentException("Provide a prompt or image.");
-        var images = false;
-        foreach (var part in request.Parts)
+        foreach (var path in prompt.Parts.Select(p => p.ImagePath).OfType<string>())
         {
-            if ((part.ImagePath is null) == (part.Text is null))
-                throw new ArgumentException("Set exactly one of Text or ImagePath.");
-            if (part.ImagePath is not { } path) continue;
-            images = true;
             if (!File.Exists(path)) throw new FileNotFoundException("Missing input image", path);
-            _ = ApiCall.Mime(path);
+            _ = Call.Mime(path);
         }
-        return images;
     }
-
 }

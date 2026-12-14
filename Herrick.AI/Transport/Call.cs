@@ -1,0 +1,202 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+
+namespace Herrick.AI;
+
+/// <summary>
+/// What a provider needs for one attempt: the request, the client's limits, HTTP, a scratch folder and CLI helpers.
+/// Every attempt gets a new call, so nothing carries over between prompts.
+/// </summary>
+internal sealed class Call(HttpClient http, Settings settings, TimeProvider clock, Prompt prompt, string key = "")
+    : IDisposable
+{
+    static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
+        { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    // A CLI must use its own sign-in, so no API key reaches it.
+    static readonly string[] VendorKeys = ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL",
+        "GEMINI_API_KEY", "GOOGLE_API_KEY", "XAI_API_KEY", "GROK_API_KEY"];
+    static readonly string[] LimitWords = ["usage limit", "rate limit", "quota", "rate_limit", "429"];
+    // OpenAI-style and Anthropic-style rate-limit headers, by the name inside the header.
+    static readonly (string Name, LimitUnit Unit)[] RateLimits =
+        [("requests", LimitUnit.Requests), ("tokens", LimitUnit.Tokens),
+         ("input-tokens", LimitUnit.Tokens), ("output-tokens", LimitUnit.Tokens)];
+
+    DirectoryInfo? folder;
+    JsonNode? schema;
+
+    /// <summary>What a provider without a schema option is told, followed by the schema.</summary>
+    public const string SchemaInstruction = "Return only JSON matching this schema.";
+
+    public Prompt Prompt => prompt;
+    public string Key => key;
+    public int MaxOutputTokens => settings.MaxOutputTokens;
+    public TimeSpan Timeout => TimeSpan.FromSeconds(settings.TimeoutSeconds);
+    public DateTimeOffset Now => clock.GetUtcNow();
+    public DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
+    public string Folder => (folder ??= Directory.CreateTempSubdirectory("herrick-ai-")).FullName;
+    public JsonNode? Schema => prompt.Schema == null ? null : schema ??= JsonNode.Parse(prompt.Schema);
+
+    public void Dispose()
+    {
+        try { folder?.Delete(true); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    // ---- Prompt ----
+
+    /// <summary>The whole prompt as plain text: instructions first, then the text, then the schema if there is one.</summary>
+    public string TextPrompt()
+    {
+        var text = new StringBuilder();
+        if (prompt.Instructions is { } instructions) text.AppendLine(instructions).AppendLine();
+        foreach (var part in prompt.Parts) text.AppendLine(part.Value);
+        if (prompt.Schema != null) text.AppendLine(SchemaInstruction).AppendLine(prompt.Schema);
+        return text.ToString();
+    }
+
+    public sealed record Image(string Mime, string Data)
+    {
+        public string Url => $"data:{Mime};base64,{Data}";
+    }
+
+    /// <summary>Builds a provider's content list, in prompt order. Instructions are not part of it.</summary>
+    public async Task<List<object>> PartsAsync(Func<string, object> text, Func<Image, object> image, CancellationToken ct)
+    {
+        var parts = new List<object>();
+        foreach (var part in prompt.Parts)
+            parts.Add(part.ImagePath is { } path
+                ? image(new(Mime(path), Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))))
+                : text(part.Value!));
+        return parts;
+    }
+
+    public static string Mime(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".jpeg" or ".jpg" => "image/jpeg",
+        ".png" => "image/png",
+        ".webp" => "image/webp",
+        _ => throw new ArgumentException("Use JPEG, PNG or WebP images.")
+    };
+
+    // ---- HTTP ----
+
+    public async Task<JsonNode?> GetJsonAsync(string url, CancellationToken ct) =>
+        JsonNode.Parse(await http.GetStringAsync(url, ct));
+
+    /// <summary>
+    /// Posts JSON and parses the answer. Rate-limit headers become the reply's limits, on success or failure.
+    /// Auth, billing, rate and server errors carry a retry time; a rejected request does not.
+    /// </summary>
+    public async Task<Reply> PostAsync(string url, object body, Func<JsonNode, Reply> parse, CancellationToken ct,
+        params (string Name, string Value)[] headers)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body, options: Wire) };
+        foreach (var (name, value) in headers) message.Headers.Add(name, value);
+        using var response = await http.SendAsync(message, ct);
+        var limits = ReadRateLimits(response);
+        var raw = await response.Content.ReadAsStringAsync(ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var code = (int)response.StatusCode;
+            var noCredit = raw.Contains("credit balance is too low", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase);
+            var retry = response.Headers.RetryAfter;
+            var until = retry?.Date ?? Now + (retry?.Delta ?? TimeSpan.FromSeconds(settings.CooldownSeconds));
+            throw new Miss(noCredit ? "insufficient quota" : $"HTTP {code}",
+                noCredit || code is 401 or 402 or 403 or 408 or 429 or >= 500 ? until : null, limits);
+        }
+        try { return parse(JsonNode.Parse(raw) ?? throw new JsonException("Empty response.")) with { Limits = limits }; }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentOutOfRangeException or FormatException)
+        {
+            throw new Miss("unexpected response", limits: limits);
+        }
+    }
+
+    IReadOnlyList<Limit>? ReadRateLimits(HttpResponseMessage response)
+    {
+        string? Header(string name) => response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
+        var limits = new List<Limit>();
+        foreach (var (name, unit) in RateLimits)
+        {
+            var remaining = Header($"x-ratelimit-remaining-{name}") ?? Header($"anthropic-ratelimit-{name}-remaining");
+            if (!double.TryParse(remaining, NumberStyles.Float, CultureInfo.InvariantCulture, out var left)) continue;
+            var reset = Header($"x-ratelimit-reset-{name}") ?? Header($"anthropic-ratelimit-{name}-reset");
+            limits.Add(new(name.Replace('-', ' '), left, unit, Limit.ParseReset(reset, Now)));
+        }
+        return limits.Count == 0 ? null : limits;
+    }
+
+    // ---- CLIs ----
+
+    /// <summary>Starts a CLI in this call's scratch folder, without any API keys in its environment.</summary>
+    public Process Start(string exe, IEnumerable<string> args)
+    {
+        var start = new ProcessStartInfo(Resolve(exe))
+        {
+            WorkingDirectory = Folder, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        foreach (var name in VendorKeys.Concat(settings.KeyVariables)) start.Environment.Remove(name);
+        return Process.Start(start) ?? throw new Miss("CLI not found", Later);
+    }
+
+    /// <summary>Runs a CLI to completion. A failed run is a miss; one that mentions a limit is marked limited.</summary>
+    public async Task<(string Out, string Err)> RunAsync(string exe, IEnumerable<string> args, string stdin,
+        CancellationToken ct)
+    {
+        using var process = Start(exe, args);
+        try
+        {
+            var stdout = process.StandardOutput.ReadToEndAsync(ct);
+            var stderr = process.StandardError.ReadToEndAsync(ct);
+            if (stdin.Length > 0) await process.StandardInput.WriteAsync(stdin.AsMemory(), ct);
+            process.StandardInput.Close();
+            await process.WaitForExitAsync(ct);
+            string output = await stdout, error = await stderr;
+            if (process.ExitCode == 0) return (output, error);
+            var limited = LimitWords.Any(word => (error + output).Contains(word, StringComparison.OrdinalIgnoreCase));
+            throw new Miss(limited ? "CLI limit" : $"CLI exit {process.ExitCode}", Later, limited: limited);
+        }
+        finally { Stop(process); }
+    }
+
+    /// <summary>The JSON objects in a CLI's line-by-line output.</summary>
+    public static IEnumerable<JsonNode> JsonLines(string output)
+    {
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+            if (line.StartsWith('{') && JsonNode.Parse(line) is { } item)
+                yield return item;
+    }
+
+    public static void Stop(Process process)
+    {
+        if (!process.HasExited) try { process.Kill(true); } catch (InvalidOperationException) { }
+    }
+
+    // Visual Studio can keep an older PATH when a CLI was installed after the IDE started.
+    static string Resolve(string exe) =>
+        !OperatingSystem.IsWindows() || Path.GetFileName(exe) != exe ? exe : OnPath(exe) ?? exe;
+
+    /// <summary>Where a CLI is on the PATH, or null. On Windows the user's PATH counts too, and a bare name means its .exe.</summary>
+    public static string? OnPath(string exe)
+    {
+        var name = OperatingSystem.IsWindows() && !Path.HasExtension(exe) ? exe + ".exe" : exe;
+        foreach (var scope in new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User })
+            foreach (var dir in (Environment.GetEnvironmentVariable("PATH", scope) ?? "").Split(Path.PathSeparator,
+                StringSplitOptions.RemoveEmptyEntries))
+            {
+                var folder = Environment.ExpandEnvironmentVariables(dir.Trim().Trim('"'));
+                if (Path.IsPathFullyQualified(folder) && File.Exists(Path.Combine(folder, name)))
+                    return Path.Combine(folder, name);
+            }
+        return null;
+    }
+}

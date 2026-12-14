@@ -23,16 +23,16 @@ try
     var client = new HerrickAI();
     if (args is ["--quota"])
     {
-        var usage = await client.GetCodexUsageAsync(refresh: true, ct: cancel.Token);
-        Console.WriteLine(JsonSerializer.Serialize(usage, new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true }));
+        PrintAvailability(await client.GetAvailabilityAsync(refresh: true, cancel.Token));
         return 0;
     }
     if (showAttempts)
-        client.Log = attempt => Console.Error.WriteLine(JsonSerializer.Serialize(attempt, JsonSerializerOptions.Web));
+        client.OnAttempt = attempt => Console.Error.WriteLine(JsonSerializer.Serialize(attempt, JsonSerializerOptions.Web));
     else
     {
-        client.OnAttemptStarting = route => Console.Error.WriteLine($"[TRY] {route.Id}  {route.Model}  ({route.Funding})");
-        client.Log = attempt => Console.Error.WriteLine(AttemptLog.Format(attempt));
+        client.OnAttemptStarting = route =>
+            Console.Error.WriteLine($"[TRY] {route.Id}  {route.Model}" + (route.Metered ? "  (metered)" : ""));
+        client.OnAttempt = attempt => Console.Error.WriteLine(AttemptLog.Format(attempt));
     }
     if (args.Length > 0)
     {
@@ -42,18 +42,7 @@ try
     }
 
     if (client.LogPath != null) Console.WriteLine($"Diagnostics: {client.LogPath}");
-    if (client.FetchQuota)
-    {
-        try
-        {
-            var quota = await client.GetCodexUsageAsync(ct: cancel.Token);
-            Console.WriteLine($"Codex plan {quota.PlanType ?? "unknown"} | Credits {quota.Credits?.Balance ?? "not reported"}");
-            foreach (var (name, window) in new[] { ("Primary", quota.Primary), ("Secondary", quota.Secondary) })
-                if (window != null)
-                    Console.WriteLine($"  {name} ({window.WindowDurationMins} min) {window.RemainingPercent:0.##}% remaining | resets {window.ResetsAt?.ToLocalTime():MMM d, yyyy HH:mm:ss zzz}");
-        }
-        catch (Exception) when (!cancel.IsCancellationRequested) { Console.Error.WriteLine("Codex quota unavailable."); }
-    }
+    if (client.FetchQuota) PrintAvailability(await client.GetAvailabilityAsync(ct: cancel.Token));
     Console.WriteLine("Herrick.AI | Each prompt starts fresh. Press Enter on an empty line to exit.");
     while (!cancel.IsCancellationRequested)
     {
@@ -85,4 +74,15 @@ catch (Exception e) when (e is IOException or ArgumentException or JsonException
 {
     Console.Error.WriteLine(e.Message);
     return 2;
+}
+
+static void PrintAvailability(IReadOnlyList<Availability> connections)
+{
+    foreach (var connection in connections)
+    {
+        var line = $"{connection.Route.Id,-20} {connection.Status}";
+        if (connection.RetryAt is { } retry) line += $" until {retry.ToLocalTime():MMM d, HH:mm}";
+        Console.WriteLine(line);
+        foreach (var limit in connection.Limits) Console.WriteLine("    " + AttemptLog.Format(limit));
+    }
 }
