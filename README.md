@@ -50,7 +50,7 @@ For local servers, `"model": "auto"` selects an available model. Foundry require
 | Setting | What it does |
 | --- | --- |
 | `local` / `api` | Configure either or both inside one provider object |
-| `enabled: false` | Disable that provider or mode. Omitted providers and modes are never tried. |
+| Add or remove an entry | Configured providers and modes are active. Omitted providers and modes are never tried. |
 | Position in JSON | Top to bottom, including `local` and `api` within each provider. No priority numbers. |
 | `model` / `effort` | Provider settings, optionally overridden inside a mode |
 | `fetchQuota` | Enabled by default. Checks supported quotas before sending. |
@@ -59,7 +59,7 @@ For local servers, `"model": "auto"` selects an available model. Foundry require
 
 For an API, set `api.keyEnv` to the name of an environment variable holding your key. Azure Foundry also needs `api.endpointEnv` pointing to an HTTPS endpoint ending in `/openai/v1/`, and `model` set to your deployment name. Check account billing and overage settings separately.
 
-The supplied [ai.json](ai.json) enables Gemini, Grok, Foundry Local, then Codex. Move, disable or remove entries to choose your chain. The SDK stops at the first valid response.
+The supplied [ai.json](ai.json) configures Gemini, Grok, Foundry Local, then Codex. Add, remove or move entries to choose your chain. Remove a provider to stop using it, or remove just its `local` or `api` entry to stop that connection. There is no `enabled` setting. The SDK stops at the first valid response.
 
 ## Usage, cache and logs
 
@@ -104,7 +104,7 @@ Local vision checks passed with Gemini 4 Hydrogen Low. Grok 4.7 accepted images 
 
 Use the same client to submit work and retrieve results. Native batches use the **OpenAI, Claude and Gemini APIs**. If none is available or accepts the batch, the SDK runs items **one at a time through your configured providers**, including CLIs and local models. No extra setup is required for this fallback.
 
-For native batches, enable an `api` connection in `ai.json`, set its API key, and permit paid calls with `allowMetered` where required. CLI subscriptions do not pay for native API batches.
+For native batches, add an `api` connection in `ai.json`, set its API key, and permit paid calls with `allowMetered` where required. CLI subscriptions do not pay for native API batches.
 
 ```csharp
 var job = await ai.SubmitBatchAsync<House>(
@@ -136,7 +136,7 @@ Cancelling stops remaining individual requests. It does not undo completed calls
 | V1 limit | Behavior |
 | --- | --- |
 | Size | 1-1,000 requests and up to 16 MiB of input. Native encoded payloads must also fit 16 MiB. Images count toward this limit. |
-| Providers | Try enabled native batch APIs in JSON order, then fall back to configured individual providers |
+| Providers | Try configured native batch APIs in JSON order, then fall back to configured individual providers |
 | Submission rejected | Try the next configured batch-capable API, then individual requests |
 | Submission outcome uncertain | Throw `BatchSubmissionException`. Check the provider before resubmitting to avoid duplicate charges. |
 | No native batch available | Run individually. Normal billing permissions still apply. If no provider succeeds, return a per-item error. |

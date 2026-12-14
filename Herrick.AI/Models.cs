@@ -4,7 +4,7 @@ namespace Herrick.AI;
 
 public sealed record Route(string Provider, string Mode, string Model, string Effort,
     string Funding, string? KeyEnv = null, string? EndpointEnv = null, string? CliPath = null,
-    bool Enabled = true, bool OverageBlocked = false, string? Endpoint = null)
+    bool OverageBlocked = false, string? Endpoint = null)
 {
     public string Id => $"{Provider}-{Mode}";
 
@@ -30,7 +30,7 @@ public sealed record Attempt(string Id, string Status, DateTimeOffset? RetryAt =
     string? Provider = null, string? Mode = null, string? Model = null, string? Effort = null,
     string? Funding = null, bool Skipped = false, long? ElapsedMilliseconds = null, string? JsonRepair = null, string? RequestId = null);
 public sealed class UnavailableException(IReadOnlyList<Attempt> attempts, string? message = null)
-    : Exception(message ?? (attempts.Count == 0 ? "No enabled routes." : string.Join(", ", attempts.Select(x => $"{x.Id} ({x.Status})"))))
+    : Exception(message ?? (attempts.Count == 0 ? "No configured routes." : string.Join(", ", attempts.Select(x => $"{x.Id} ({x.Status})"))))
 {
     public IReadOnlyList<Attempt> Attempts { get; } = attempts;
     public DateTimeOffset? RetryAt => Attempts.Min(a => a.RetryAt);

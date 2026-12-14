@@ -45,7 +45,7 @@ public sealed partial class HerrickAI
         foreach (var provider in providers)
         {
             var route = provider.Route;
-            if (!route.Enabled || route.Mode != "api" || provider is not IBatchProvider batch) continue;
+            if (route.Mode != "api" || provider is not IBatchProvider batch) continue;
             ct.ThrowIfCancellationRequested();
             var skip = !settings.AllowMetered && (route.Funding == "metered" ||
                 route.Funding == "credits" && !route.OverageBlocked) ? "billing disabled" :
@@ -228,7 +228,7 @@ public sealed partial class HerrickAI
             job.RequestIds.Distinct().Count() != job.RequestIds.Count ||
             job.RequestIds.Any(id => !Regex.IsMatch(id ?? "", "^[A-Za-z0-9_-]{1,64}$")))
             throw new ArgumentException("Invalid batch handle.");
-        var provider = providers.FirstOrDefault(p => p.Route is { Enabled: true, Mode: "api" } && p.Route.Provider == job.Provider)
+        var provider = providers.FirstOrDefault(p => p.Route.Mode == "api" && p.Route.Provider == job.Provider)
             ?? throw new InvalidOperationException("Configure the original API provider to retrieve this batch.");
         if (provider is not IBatchProvider batch) throw new NotSupportedException("This provider has no batch adapter.");
         var key = Environment.GetEnvironmentVariable(provider.Route.KeyEnv!)?.Trim();

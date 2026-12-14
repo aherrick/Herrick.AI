@@ -63,9 +63,7 @@ static partial class Checks
         }
         var ordered = new HerrickAI(new()
         {
-            Gemini = Cli(), Grok = Cli(), FoundryLocal = new("auto", Local: new()),
-            OpenAI = new("test-model", Local: new(Enabled: false)),
-            Ollama = new("auto", Local: new(Enabled: false))
+            Gemini = Cli(), Grok = Cli(), FoundryLocal = new("auto", Local: new())
         }) { CanUse = _ => false };
         for (int i = 0; i < 3; i++)
         {
@@ -73,7 +71,7 @@ static partial class Checks
             catch (UnavailableException e)
             {
                 Check(e.Attempts.Select(a => a.Id).SequenceEqual(["gemini-local", "grok-local", "foundryLocal-local"]),
-                    "Only enabled connections are tried in the same configured order on each call");
+                    "Only configured connections are tried in the same order on each call");
             }
         }
 

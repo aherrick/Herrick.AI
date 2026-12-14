@@ -31,8 +31,8 @@ public sealed partial class HerrickAI
 
     public async Task<CodexUsage> GetCodexUsageAsync(bool refresh = false, CancellationToken ct = default)
     {
-        var provider = providers.OfType<OpenAIProvider>().FirstOrDefault(p => p.Route is { Mode: "local", Enabled: true })
-            ?? throw new InvalidOperationException("Enable openai.local to read its Codex allowance.");
+        var provider = providers.OfType<OpenAIProvider>().FirstOrDefault(p => p.Route.Mode == "local")
+            ?? throw new InvalidOperationException("Configure openai.local to read its Codex allowance.");
         try { return await CodexQuotaAsync(provider, refresh, ct); }
         catch (Miss error) { throw new InvalidOperationException(error.Message, error); }
     }
@@ -90,7 +90,6 @@ public sealed partial class HerrickAI
         {
             ct.ThrowIfCancellationRequested();
             var route = provider.Route;
-            if (!route.Enabled) continue;
             var id = route.Id;
             var timer = new Stopwatch();
 

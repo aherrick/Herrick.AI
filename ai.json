@@ -8,76 +8,23 @@
   "gemini": {
     "model": "gemini-4-hydrogen-low",
     "local": {
-      "enabled": true,
-      "funding": "free"
-    },
-    "api": {
-      "enabled": false,
-      "model": "gemini-3.5-flash-lite",
-      "effort": "low",
-      "keyEnv": "HERRICK_AI_GEMINI_FREE_KEY",
       "funding": "free"
     }
   },
   "grok": {
     "model": "grok-4.7",
     "local": {
-      "enabled": true,
       "funding": "free"
-    },
-    "api": {
-      "enabled": false,
-      "keyEnv": "HERRICK_AI_GROK_KEY",
-      "funding": "metered"
     }
   },
   "foundryLocal": {
     "model": "auto",
     "local": {
-      "enabled": true,
       "funding": "free"
     }
   },
   "openai": {
     "model": "gpt-5.6-luna",
-    "local": {
-      "enabled": true
-    },
-    "api": {
-      "enabled": false,
-      "model": "gpt-6.1-sol",
-      "effort": "medium",
-      "keyEnv": "HERRICK_AI_OPENAI_KEY",
-      "funding": "metered"
-    }
-  },
-  "claude": {
-    "model": "claude-opus-5-5",
-    "effort": "low",
-    "local": {
-      "enabled": false
-    },
-    "api": {
-      "enabled": false,
-      "keyEnv": "HERRICK_AI_CLAUDE_KEY",
-      "funding": "credits"
-    }
-  },
-  "ollama": {
-    "model": "auto",
-    "local": {
-      "enabled": false,
-      "endpoint": "http://localhost:11434"
-    }
-  },
-  "azureFoundry": {
-    "model": "gpt-6.1-sol",
-    "effort": "medium",
-    "api": {
-      "enabled": false,
-      "keyEnv": "HERRICK_AI_FOUNDRY_KEY",
-      "endpointEnv": "HERRICK_AI_FOUNDRY_V1",
-      "funding": "credits"
-    }
+    "local": {}
   }
 }

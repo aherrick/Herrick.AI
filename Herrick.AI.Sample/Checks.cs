@@ -44,8 +44,7 @@ static partial class Checks
             {
               "gemini": { "model": "a", "api": { "keyEnv": "KEY", "funding": "free" }, "local": {} },
               "claude": { "model": "b", "api": { "keyEnv": "KEY", "funding": "credits" }, "local": {} },
-              "openai": { "model": "c", "api": { "keyEnv": "KEY" }, "local": {} },
-              "grok": { "model": "d", "enabled": false, "local": {} }
+              "openai": { "model": "c", "api": { "keyEnv": "KEY" }, "local": {} }
             }
             """);
         var client = new HerrickAI(Settings.Load(path));
@@ -56,7 +55,7 @@ static partial class Checks
             Check(e.Attempts.Select(a => a.Id).SequenceEqual(new[] {
                 "gemini-api", "gemini-local", "claude-api",
                 "claude-local", "openai-api", "openai-local" }),
-                "Providers follow their JSON position and disabled providers are skipped");
+                "Providers follow their JSON position and omitted providers are never tried");
             Check(e.Attempts.Count(a => a.Status == "billing disabled") == 2,
                 "Default spending policy skips credit and metered APIs");
         }
@@ -99,6 +98,9 @@ static partial class Checks
         Reject("""{"azureFoundry":{"model":"a","api":{"keyEnv":"KEY"}}}""", "Require Foundry endpoint");
         Reject("""{"openai":{"model":"a","api":{}}}""", "Require API key variable");
         Reject("""{"gemini":{"model":"a","local":{"enabld":false}}}""", "Reject misspelled setting");
+        Reject("""{"gemini":{"model":"a","enabled":false,"local":{}}}""", "Reject removed provider enabled setting");
+        Reject("""{"gemini":{"model":"a","local":{"enabled":true}}}""", "Reject removed local enabled setting");
+        Reject("""{"gemini":{"model":"a","api":{"keyEnv":"KEY","enabled":false}}}""", "Reject removed API enabled setting");
         Reject("""{"routes":[{"id":"old","provider":"openai","mode":"local","model":"a","effort":"low","funding":"included"}]}""",
             "Reject route arrays");
         Reject("""{"gemini":{"model":"a","local":{}},"routes":[]}""", "Reject route arrays alongside providers");

@@ -78,7 +78,7 @@ public sealed class Settings
     }
 }
 
-public sealed record ProviderSettings(string Model, string Effort = "default", bool Enabled = true,
+public sealed record ProviderSettings(string Model, string Effort = "default",
     ApiSettings? Api = null, LocalSettings? Local = null)
 {
     internal IEnumerable<Route> Expand(string name)
@@ -86,17 +86,17 @@ public sealed record ProviderSettings(string Model, string Effort = "default", b
         if (Api is { } api)
             yield return new(name, "api", api.Model ?? Model, api.Effort ?? Effort,
                 api.Funding, api.KeyEnv, api.EndpointEnv,
-                Enabled: Enabled && api.Enabled, OverageBlocked: api.OverageBlocked);
+                OverageBlocked: api.OverageBlocked);
 
         if (Local is { } local)
             yield return new(name, "local", local.Model ?? Model, local.Effort ?? Effort,
                 local.Funding, CliPath: local.CliPath, Endpoint: local.Endpoint,
-                Enabled: Enabled && local.Enabled, OverageBlocked: local.OverageBlocked);
+                OverageBlocked: local.OverageBlocked);
     }
 }
 
 public sealed record ApiSettings(string KeyEnv, string? EndpointEnv = null, string Funding = "metered",
-    string? Model = null, string? Effort = null, bool Enabled = true, bool OverageBlocked = false);
+    string? Model = null, string? Effort = null, bool OverageBlocked = false);
 
 public sealed record LocalSettings(string? CliPath = null, string? Endpoint = null, string Funding = "included",
-    string? Model = null, string? Effort = null, bool Enabled = true, bool OverageBlocked = false);
+    string? Model = null, string? Effort = null, bool OverageBlocked = false);
