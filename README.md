@@ -94,7 +94,11 @@ Plain `QueryAsync("...")` returns text without imposing JSON. Ask for JSON in yo
 
 To attach images, use `await ai.QueryAsync<House>("Describe this house.", ["photo.jpg"])` or the plain `QueryAsync` overload.
 
-Images support JPEG, PNG and WebP. The Gemini and Grok CLIs accept text only, so image requests skip them.
+Images support JPEG, PNG and WebP. Gemini and Grok CLI image requests use ACP, the CLI's native image-input interface. Each request starts a fresh process and session, preserving the instance's quota cache without carrying conversation history. Use a CLI version and model that support images. If image input is unavailable, the SDK tries the next configured provider.
+
+For ACP image requests, typed schemas are included in the prompt and validated by the SDK. Image data travels through stdin, avoiding command-line size limits. The CLI may stage an attachment on disk, and can read matching attachment copies. Unrelated permission requests are declined. See [Antigravity ACP](https://antigravity.google/docs/cli/acp/) and [Grok CLI](https://docs.grok.com/build/cli/reference).
+
+Local vision checks passed with Gemini 4 Hydrogen Low. Grok 4.7 accepted images but gave inconsistent color identification and sometimes timed out. Check your selected model's vision results before relying on them.
 
 ## Run and build
 

@@ -6,7 +6,6 @@ namespace Herrick.AI.Providers;
 
 internal sealed class GeminiProvider(Route route) : Provider(route)
 {
-    public override bool SupportsImages => Route.Mode == "api";
     public override bool SupportsQuotaQuery => Route.Mode == "local";
 
     public override async Task<Reply> QueryApiAsync(ApiCall api, CancellationToken ct)
@@ -43,6 +42,7 @@ internal sealed class GeminiProvider(Route route) : Provider(route)
 
     public override async Task<Reply> QueryLocalAsync(CliCall cli, CancellationToken ct)
     {
+        if (cli.Request.Parts.Any(p => p.ImagePath != null)) return await AcpCall.QueryAsync(cli, Route, ct);
         List<string> args = ["--model", Route.Model];
         if (Effort != null) args.AddRange(["--effort", Effort]);
         if (cli.Request.Schema != null) args.AddRange(["--json-schema", cli.Request.Schema]);

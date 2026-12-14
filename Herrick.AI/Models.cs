@@ -37,8 +37,9 @@ public sealed class UnavailableException(IReadOnlyList<Attempt> attempts)
 }
 
 internal record Reply(string Text, string? Model = null, DateTimeOffset? Reset = null, Usage? Usage = null, Limit[]? Limits = null);
-internal class Miss(string reason, DateTimeOffset? until = null, Limit[]? limits = null) : Exception(reason)
+internal class Miss(string reason, DateTimeOffset? until = null, Limit[]? limits = null, Usage? usage = null) : Exception(reason)
 {
     public Limit[]? Limits => limits;
     public DateTimeOffset? Until => until;
+    public Usage? Usage => usage;
 }

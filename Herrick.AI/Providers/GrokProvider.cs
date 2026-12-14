@@ -6,7 +6,6 @@ namespace Herrick.AI.Providers;
 internal sealed class GrokProvider(Route route) : ResponsesProvider(route, "https://api.x.ai/v1/responses")
 {
     bool overageDisabled;
-    public override bool SupportsImages => Route.Mode == "api";
     public override bool SupportsQuotaQuery => Route.Mode == "local";
 
     protected override ProviderQuota QuotaFrom(Limit[]? limits, DateTimeOffset now, DateTimeOffset fallback)
@@ -17,6 +16,7 @@ internal sealed class GrokProvider(Route route) : ResponsesProvider(route, "http
 
     public override async Task<Reply> QueryLocalAsync(CliCall cli, CancellationToken ct)
     {
+        if (cli.Request.Parts.Any(p => p.ImagePath != null)) return await AcpCall.QueryAsync(cli, Route, ct);
         var file = Path.Combine(cli.DirectoryPath, "input.txt");
         await File.WriteAllTextAsync(file, cli.TextPrompt(), ct);
         List<string> args = ["--no-memory", "--model", Route.Model];

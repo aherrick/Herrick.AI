@@ -169,7 +169,7 @@ public sealed class HerrickAI
                     if (quotaReset > until || until == null) until = quotaReset ?? until;
                 }
                 if (until is { } reset) Block(id, reset);
-                Report(new(id, error.Message, until, answer?.Usage, limits, Model: answer?.Model));
+                Report(new(id, error.Message, until, answer?.Usage ?? error.Usage, limits, Model: answer?.Model));
             }
             catch (JsonException) { Report(new(id, "invalid JSON", null, answer?.Usage, answer?.Limits)); }
             catch (Exception ex) when (ex is HttpRequestException or TimeoutException or

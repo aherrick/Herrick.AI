@@ -240,10 +240,9 @@ static partial class Checks
                 house.Attempts[0].Status == "HTTP 503" && house.Attempts[1].Status == "HTTP 503",
                 "Multimodal requests fail over to the next configured provider");
             Check(house.Usage is { InputTokens: 12, OutputTokens: 4 }, "Winning provider reports tokens");
-            var local = new HerrickAI(new() { Gemini = Cli(), Grok = Cli(), OpenAI = Cli() }, testHttp);
+            var local = new HerrickAI(new() { OpenAI = Cli() }, testHttp);
             var codex = await local.QueryAsync("color?", [image]);
-            Check(codex.Text.Contains("blue") && codex.Usage?.OutputTokens == 2 &&
-                codex.Attempts.Take(2).All(a => a.Status == "text only"),
+            Check(codex.Text.Contains("blue") && codex.Usage?.OutputTokens == 2,
                 "Fresh Codex CLI invocation handles images and reports tokens");
             var overrides = new[] { "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                 "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY" };
@@ -275,6 +274,7 @@ static partial class Checks
     public static async Task<int> FakeCli(string[] args)
     {
         if (args.Length == 0) return 3;
+        if (args.Contains("acp") || args.Contains("agent") && args.Contains("stdio")) return await FakeAcp(args);
         if (args is ["app-server", "--listen", "stdio://"])
         {
             var init = JsonNode.Parse((await Console.In.ReadLineAsync())!);

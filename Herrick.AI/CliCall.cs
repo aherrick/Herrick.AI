@@ -69,6 +69,9 @@ internal sealed class CliCall(Request request, Settings settings, TimeProvider c
         return start;
     }
 
+    public Process StartProcess(string exe, List<string> args) =>
+        Process.Start(StartInfo(exe, args)) ?? throw new Miss("CLI not found", Later);
+
     public async Task<JsonNode> ReadCodexQuotaAsync(string exe, CancellationToken ct)
     {
         using var p = Process.Start(StartInfo(exe, ["app-server", "--listen", "stdio://"]))
