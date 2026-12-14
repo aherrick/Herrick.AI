@@ -1,0 +1,45 @@
+name: Publish
+
+# Puts Herrick.AI on nuget.org through Trusted Publishing, so no API key is kept anywhere: nuget.org's policy for this repo and this
+# file trades the run's GitHub token for a key that lasts an hour. A push to main publishes the <Version> in Herrick.AI.csproj once it
+# has passed the offline checks. A version that's on nuget.org already is skipped, so raise <Version> to publish a new one.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Herrick.AI/**'
+      - 'README.md'
+      - 'ai.json'
+      - 'LICENSE'
+      - '.github/workflows/publish.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # for nuget.org's Trusted Publishing
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Build
+        run: dotnet build Herrick.AI.slnx --configuration Release
+      # The sample stands in for each signed-in CLI, so no provider is called.
+      - name: Offline checks
+        run: dotnet run --project Herrick.AI.Sample --configuration Release --no-build -- --test
+      - name: Pack
+        run: dotnet pack Herrick.AI/Herrick.AI.csproj --configuration Release --no-build --output artifacts
+      - name: Log in to nuget.org
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: aherrick
+      # Pushes the symbols package beside it too.
+      - name: Push
+        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
