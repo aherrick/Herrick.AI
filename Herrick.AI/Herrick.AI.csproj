@@ -6,11 +6,14 @@
     <Version>1.0.0-preview.1</Version>
     <Description>Stateless AI client with provider failover, quota checks, and a cache per client.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/aherrick/Herrick.AI</RepositoryUrl>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ClaudeCode.Cli" Version="0.3.0" />
     <PackageReference Include="JsonSchema.Net" Version="7.3.4" />
     <None Include="../ai.json" Pack="true" PackagePath="examples/" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
+    <None Include="../LICENSE" Pack="true" PackagePath="/" />
   </ItemGroup>
 </Project>

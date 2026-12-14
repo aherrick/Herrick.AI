@@ -1,5 +1,7 @@
 # Herrick.AI
 
+[![Build](https://github.com/aherrick/Herrick.AI/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/aherrick/Herrick.AI/actions/workflows/build.yml)
+
 One .NET 10 client. Providers tried from top to bottom in your JSON. Automatic failover.
 
 ## Quick start
@@ -154,6 +156,7 @@ Batch logs track job IDs, request IDs, statuses and reported usage. Remote proce
 Requires the .NET 10 SDK.
 
 ```powershell
+./build.ps1
 dotnet run --project Herrick.AI.Sample
 dotnet run --project Herrick.AI.Sample -- --quota
 dotnet run --project Herrick.AI.Sample -- --test
@@ -163,3 +166,7 @@ dotnet pack Herrick.AI -c Release -o artifacts
 Or open `Herrick.AI.slnx`, set `Herrick.AI.Sample` as startup and press F5. Submit an empty prompt to exit.
 
 The tests run offline. Packages are built into `artifacts`. Add that folder as a local NuGet source to install `Herrick.AI` in another project.
+
+`build.ps1` runs a Debug build of the solution. GitHub Actions runs the same script on pushes to `main` and pull requests.
+
+Licensed under the [MIT License](LICENSE).
