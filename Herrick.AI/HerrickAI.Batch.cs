@@ -10,14 +10,20 @@ namespace Herrick.AI;
 public sealed partial class HerrickAI
 {
     readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> batchBlocked = new();
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string,
+        (string? Schema, IReadOnlyList<BatchResult> Results)> individualBatches = new();
 
     public Task<BatchJob> SubmitBatchAsync(IEnumerable<BatchRequest> requests, CancellationToken ct = default) =>
-        SubmitBatchAsync(requests, null, ct);
+        SubmitBatchAsync(requests, null, null, ct);
 
-    public Task<BatchJob> SubmitBatchAsync<T>(IEnumerable<BatchRequest> requests, CancellationToken ct = default) =>
-        SubmitBatchAsync(requests, schemas.GetOrAdd(typeof(T), type => new TypedSchema(type)).Json, ct);
+    public Task<BatchJob> SubmitBatchAsync<T>(IEnumerable<BatchRequest> requests, CancellationToken ct = default)
+    {
+        var schema = schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));
+        return SubmitBatchAsync(requests, schema.Json, json => schema.Read<T>(json), ct);
+    }
 
-    async Task<BatchJob> SubmitBatchAsync(IEnumerable<BatchRequest> requests, string? schema, CancellationToken ct)
+    async Task<BatchJob> SubmitBatchAsync(IEnumerable<BatchRequest> requests, string? schema,
+        Action<string>? read, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var inputs = requests.Take(1001).Select(item =>
@@ -36,7 +42,6 @@ public sealed partial class HerrickAI
         if (size > BatchCall.MaxBytes) throw new ArgumentException("V1 batch input exceeds 16 MiB.");
 
         var requestId = Guid.NewGuid().ToString("N");
-        var attempts = new List<Attempt>();
         foreach (var provider in providers)
         {
             var route = provider.Route;
@@ -51,7 +56,6 @@ public sealed partial class HerrickAI
             {
                 var attempt = new Attempt(route.Id, status, retry, Provider: route.Provider, Mode: "batch",
                     Model: route.Model, Funding: route.Funding, Skipped: skipped, RequestId: requestId);
-                attempts.Add(attempt);
                 file?.Write(requestId, "batch-attempt", attempt);
                 try { Log?.Invoke(attempt); } catch (Exception) { }
             }
@@ -98,11 +102,34 @@ public sealed partial class HerrickAI
             }
         }
         ct.ThrowIfCancellationRequested();
-        throw new UnavailableException(attempts, "No configured API accepted the batch. Individual requests were not sent.");
+        file?.Write(requestId, "batch-fallback", new { count = inputs.Length, mode = "individual" });
+        var results = new List<BatchResult>();
+        foreach (var input in inputs)
+        {
+            ct.ThrowIfCancellationRequested();
+            Result? response = null;
+            string? error = null;
+            try { response = await QueryAsync(input.Request, ct, read); }
+            catch (UnavailableException) { error = "No configured provider succeeded."; }
+            results.Add(new(input.Id, response, error));
+            file?.Write(requestId, "batch-item", new { customId = input.Id, status = error ?? "ok",
+                provider = response?.Provider, usage = response?.Usage });
+        }
+        var fallback = new BatchJob("individual", requestId, "", inputs.Select(r => r.Id).ToArray(), schema);
+        individualBatches[requestId] = (schema, results.ToArray());
+        file?.Write(requestId, "batch-job", new { fallback.Provider, fallback.Id, count = inputs.Length });
+        return fallback;
     }
 
     public async Task<BatchStatus> GetBatchStatusAsync(BatchJob job, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.IsIndividual)
+        {
+            _ = IndividualResults(job);
+            return new("completed", true);
+        }
         var (provider, batch, call) = BatchConnection(job);
         using var timeout = BatchTimeout(ct);
         var status = batch.BatchStatus(await batch.ReadBatchAsync(call, job.Id, timeout.Token));
@@ -126,6 +153,15 @@ public sealed partial class HerrickAI
     async Task<IReadOnlyList<BatchResult>> ReadBatchResultsAsync(BatchJob job,
         Action<string, string>? read, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(job);
+        if (job.IsIndividual)
+        {
+            var local = IndividualResults(job);
+            foreach (var item in local)
+                if (item.Response is { } response) read?.Invoke(item.Id, response.AsJson());
+            return local.ToArray();
+        }
         var (provider, batch, call) = BatchConnection(job);
         using var timeout = BatchTimeout(ct);
         var doc = await batch.ReadBatchAsync(call, job.Id, timeout.Token);
@@ -172,6 +208,16 @@ public sealed partial class HerrickAI
             results.Add(new(id, response, error));
         }
         return results;
+    }
+
+    IReadOnlyList<BatchResult> IndividualResults(BatchJob job)
+    {
+        if (!individualBatches.TryGetValue(job.Id, out var saved))
+            throw new InvalidOperationException("Individual batch results are available only on the client that submitted them.");
+        if (job.Schema != saved.Schema || job.RequestIds == null ||
+            !job.RequestIds.SequenceEqual(saved.Results.Select(r => r.Id)))
+            throw new ArgumentException("Invalid individual batch handle.");
+        return saved.Results;
     }
 
     (Provider Provider, IBatchProvider Batch, BatchCall Call) BatchConnection(BatchJob job)

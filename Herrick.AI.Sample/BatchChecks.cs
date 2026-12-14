@@ -136,15 +136,12 @@ static partial class Checks
         }
         var never = new Stub((_, _) => throw new Exception("Unexpected network request"));
         using var neverHttp = new HttpClient(never);
-        foreach (var settings in new[] { new Settings { Grok = Api() }, new Settings { OpenAI = Api("metered") } })
-        {
-            try { await new HerrickAI(settings, neverHttp).SubmitBatchAsync(requests); throw new Exception("Expected no batch route"); }
-            catch (UnavailableException e)
-            {
-                Check(e.Message.Contains("Individual requests were not sent") && never.Calls == 0,
-                    "Unsupported providers and billing permissions cannot trigger individual inference");
-            }
-        }
+        var disallowed = new HerrickAI(new() { OpenAI = Api("metered") }, neverHttp);
+        var disallowedJob = await disallowed.SubmitBatchAsync(requests);
+        Check(disallowedJob.IsIndividual &&
+            (await disallowed.GetBatchResultsAsync(disallowedJob)).All(r => r.Response == null && r.Error != null) && never.Calls == 0,
+            "Individual fallback preserves billing permissions and reports unavailable items without inference");
+        await CheckIndividualBatches(folder, requests);
         foreach (var bad in new[] { Array.Empty<BatchRequest>(), new[] { requests[0], requests[0] },
             Enumerable.Range(0, 1001).Select(i => new BatchRequest(i.ToString(), "prompt")).ToArray() })
         {
@@ -192,5 +189,99 @@ static partial class Checks
         await quotaClient.QueryAsync("regular request");
         Check((await quotaClient.SubmitBatchAsync(requests)).Id == "batch_test",
             "Native batch uses its own allowance rather than realtime token exhaustion");
+    }
+
+    static async Task CheckIndividualBatches(string folder, BatchRequest[] requests)
+    {
+        var grokCalls = 0;
+        var localCalls = 0;
+        var stub = new Stub((req, body) =>
+        {
+            if (req.RequestUri!.Host == "api.x.ai")
+            {
+                grokCalls++;
+                return new(HttpStatusCode.TooManyRequests);
+            }
+            if (!req.RequestUri.IsLoopback || req.RequestUri.AbsolutePath != "/api/chat")
+                throw new Exception("Only configured individual routes may run");
+            localCalls++;
+            var sent = JsonNode.Parse(body)!;
+            if (sent["format"]?["properties"]?["color"] == null ||
+                localCalls == 1 && !body.Contains("AQID"))
+                throw new Exception("Individual fallback must forward typed schemas and images");
+            return Ok(localCalls == 2 ?
+                """{"done":true,"message":{"content":"{}"}}""" :
+                """{"done":true,"message":{"content":"```json\n{color:'blue',}\n```"},"prompt_eval_count":10,"eval_count":4}""");
+        });
+        using var http = new HttpClient(stub);
+        var client = new HerrickAI(new()
+        {
+            Grok = Api(), Ollama = new("local-model", Local: new()),
+            LogToFile = true, LogDirectory = Path.Combine(folder, "batch-individual")
+        }, http);
+        var job = await client.SubmitBatchAsync<House>(requests);
+        Check(job.IsIndividual && (await client.GetBatchStatusAsync(job)).IsCompleted &&
+            grokCalls == 1 && localCalls == 3,
+            "Without native batches, items run individually in configured order with shared cooldowns");
+        job = JsonSerializer.Deserialize<BatchJob>(JsonSerializer.Serialize(job))!;
+        var results = await client.GetBatchResultsAsync<House>(job);
+        Check(results.Select(r => r.Id).SequenceEqual(["a", "b", "c"]) &&
+            results[0].Response?.Data.Color == "blue" && results[0].Response?.Usage?.TotalTokens == 14 &&
+            results[1].Error != null && results[2].Response?.Data.Color == "blue" &&
+            results[0].Response?.Attempts[0].Status == "HTTP 429",
+            "Individual batch results preserve IDs, validation, JSON repair, attempts, usage and partial errors");
+        var calls = stub.Calls;
+        Check((await client.GetBatchResultsAsync(job))[0].Response?.Provider == "ollama" && stub.Calls == calls,
+            "Repeated individual result retrieval uses the client cache without sending requests");
+        Check(File.ReadAllText(client.LogPath!).Contains("batch-fallback") &&
+            !File.ReadAllText(client.LogPath!).Contains("PRIVATE-BATCH-PROMPT"),
+            "Logs identify individual batch fallback without prompt contents");
+        try { await client.GetBatchResultsAsync<Neighborhood>(job); throw new Exception("Expected wrong type"); }
+        catch (ArgumentException) { Check(stub.Calls == calls, "Individual jobs reject incorrect output types locally"); }
+        try { await client.GetBatchResultsAsync(job with { RequestIds = ["changed"] }); throw new Exception("Expected invalid handle"); }
+        catch (ArgumentException) { Check(stub.Calls == calls, "Individual handles must match the stored request IDs"); }
+        try
+        {
+            await new HerrickAI(new() { Grok = Api() }, http).GetBatchStatusAsync(job);
+            throw new Exception("Expected missing local job");
+        }
+        catch (InvalidOperationException error)
+        {
+            Check(error.Message.Contains("client that submitted") && stub.Calls == calls,
+                "Individual jobs clearly require their original client instance");
+        }
+
+        var rejected = new Stub((req, _) => req.RequestUri!.AbsolutePath switch
+        {
+            "/v1/files" => Ok("""{"id":"file_input"}"""),
+            "/v1/batches" => new(HttpStatusCode.TooManyRequests),
+            "/v1/responses" => Ok(Good),
+            _ => throw new Exception("Unexpected native fallback request")
+        });
+        using var rejectedHttp = new HttpClient(rejected);
+        var rejectedClient = new HerrickAI(new() { OpenAI = Api() }, rejectedHttp);
+        var rejectedJob = await rejectedClient.SubmitBatchAsync(requests);
+        Check(rejectedJob.IsIndividual && (await rejectedClient.GetBatchResultsAsync(rejectedJob))
+            .All(r => r.Response?.Text == "hello") && rejected.Calls == 5,
+            "Confirmed native rejection falls back to normal inference when no batch API accepts");
+
+        var cli = new HerrickAI(new() { Gemini = Cli() });
+        var cliJob = await cli.SubmitBatchAsync<House>(requests.Select(r => r with { Images = null }));
+        Check(cliJob.IsIndividual && (await cli.GetBatchResultsAsync<House>(cliJob))
+            .All(r => r.Response?.Data.Color == "blue"),
+            "A CLI-only configuration supports batch requests through independent individual calls");
+
+        using var cancel = new CancellationTokenSource();
+        var cancelling = new Stub((_, _) => { cancel.Cancel(); return Ok(Good); });
+        using var cancelHttp = new HttpClient(cancelling);
+        try
+        {
+            await new HerrickAI(new() { Grok = Api() }, cancelHttp).SubmitBatchAsync(requests, cancel.Token);
+            throw new Exception("Expected cancellation");
+        }
+        catch (OperationCanceledException)
+        {
+            Check(cancelling.Calls == 1, "Cancellation stops remaining individual batch items");
+        }
     }
 }

@@ -102,7 +102,9 @@ Local vision checks passed with Gemini 4 Hydrogen Low. Grok 4.7 accepted images 
 
 ## Batches
 
-Use the same client to submit work, check its status and retrieve results later. V1 supports the **OpenAI, Claude and Gemini APIs**. Enable an `api` connection in `ai.json`, set its API key, and permit paid calls with `allowMetered` where required. CLI subscriptions and local servers are not batch connections.
+Use the same client to submit work and retrieve results. Native batches use the **OpenAI, Claude and Gemini APIs**. If none is available or accepts the batch, the SDK runs items **one at a time through your configured providers**, including CLIs and local models. No extra setup is required for this fallback.
+
+For native batches, enable an `api` connection in `ai.json`, set its API key, and permit paid calls with `allowMetered` where required. CLI subscriptions do not pay for native API batches.
 
 ```csharp
 var job = await ai.SubmitBatchAsync<House>(
@@ -125,21 +127,23 @@ if (status.IsCompleted)
 
 Use a unique ID for each request. Results come back in your input order, with an ID and either `Response` or `Error`. Typed results use the same schema generation, JSON cleanup and validation as `QueryAsync<T>`. Omit `<House>` on both submission and retrieval for plain text.
 
-Save the returned `BatchJob` with `JsonSerializer` to resume after restarting your app. Reuse the original API account. The handle contains IDs and a schema, without prompts, images or credentials. `IsCompleted` includes failed, cancelled and expired jobs, so always check each result's `Error`.
+For native jobs, save the returned `BatchJob` with `JsonSerializer` to resume after restarting your app using the original API account. The handle contains IDs and a schema, without prompts, images or credentials. `IsCompleted` includes failed, cancelled and expired jobs, so always check each result's `Error`.
 
-Cancelling a local await does not cancel an accepted provider job.
+When `job.IsIndividual` is true, submission waited for the individual requests to finish. Read their results from the **same client instance**. Results stay in that client's memory and cannot resume after a restart. Each item uses normal provider order, quota checks, cooldowns, typed validation and individual pricing. Failed items have an `Error`; later items still run.
+
+Cancelling stops remaining individual requests. It does not undo completed calls or cancel an accepted native provider job.
 
 | V1 limit | Behavior |
 | --- | --- |
-| Size | 1?1,000 requests and up to 16 MiB of encoded input. Images count toward this limit. |
-| Providers | Enabled OpenAI, Claude and Gemini API connections, tried in JSON order |
-| Submission rejected | Try the next configured batch-capable API |
+| Size | 1-1,000 requests and up to 16 MiB of input. Native encoded payloads must also fit 16 MiB. Images count toward this limit. |
+| Providers | Try enabled native batch APIs in JSON order, then fall back to configured individual providers |
+| Submission rejected | Try the next configured batch-capable API, then individual requests |
 | Submission outcome uncertain | Throw `BatchSubmissionException`. Check the provider before resubmitting to avoid duplicate charges. |
-| No eligible connection | Throw `UnavailableException`. Individual inference is never started automatically. |
-| Processing | Asynchronous and can take hours. Check status yourself. No background polling, cancellation or automatic retry. |
+| No native batch available | Run individually. Normal billing permissions still apply. If no provider succeeds, return a per-item error. |
+| Processing | Native jobs can take hours; check status yourself. Individual fallback runs sequentially during submission. No background polling or automatic item retry. |
 | Results | Per-request errors are returned. Gemini uses inline submission and inline results. No automatic splitting or file cleanup. |
 
-Native batch pricing can reduce costs compared with individual inference. See [OpenAI](https://developers.openai.com/api/docs/guides/batch), [Claude](https://platform.claude.com/docs/en/build-with-claude/batch-processing) and [Gemini](https://ai.google.dev/gemini-api/docs/batch-api) for current pricing, supported models, quotas and retention. Batch quota is separate from normal inference quota. Token usage is reported when available; the SDK does not invent a dollar cost.
+Native batch pricing can reduce costs compared with individual inference. **Individual fallback does not receive a batch discount.** See [OpenAI](https://developers.openai.com/api/docs/guides/batch), [Claude](https://platform.claude.com/docs/en/build-with-claude/batch-processing) and [Gemini](https://ai.google.dev/gemini-api/docs/batch-api) for current pricing, supported models, quotas and retention. Native batch quota is separate from normal inference quota. Token usage is reported when available; the SDK does not invent a dollar cost.
 
 Provider prompt caching follows provider defaults. This batch feature adds no response cache or explicit prompt-cache controls. Batch protocols are covered by offline tests; paid live batch submissions have not been tested.
 
