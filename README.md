@@ -258,7 +258,7 @@ Or run it from the source, which doesn't update itself:
 dotnet run --project Herrick.AI.Desktop
 ```
 
-Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status, plan windows and monthly budget, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved. Right-click the icon to edit or reload settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
+Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status, plan windows and monthly budget, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved. Right-click the icon to edit settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
 
 From a .NET app, send prompts through the Desktop with `HerrickDesktop`, which is in the same package:
 
@@ -308,7 +308,7 @@ Invoke-RestMethod http://localhost:7341/api/spending -Method Post -ContentType a
 
 Set them as environment variables for your user, such as `setx Desktop__Port 7400`, then restart the app. Or pass them when you start it, such as `--Desktop:Port=7400`. An update replaces the files beside the exe, so its `appsettings.json` isn't the place for them.
 
-The first run copies the sample `ai.json` into the data folder. It answers apps that send no settings of their own. Edit that copy, then choose **Reload settings**. The database keeps one row per attempt, with the app that sent it, and per allowance reading, never prompts, images or answers. Only requests sent through the app are recorded. Apps that call the SDK directly keep their usage to themselves.
+The first run copies the sample `ai.json` into the data folder. It answers apps that send no settings of their own. Edit that copy with **Edit settings**: it applies as soon as you save it, and the app keeps what it learned about connections still set up the same way. A save with a mistake changes nothing, and the tray says what's wrong. The database keeps one row per attempt, with the app that sent it, and per allowance reading, never prompts, images or answers. Only requests sent through the app are recorded. Apps that call the SDK directly keep their usage to themselves.
 
 The server answers only requests addressed to this machine, and refuses requests from other web pages.
 

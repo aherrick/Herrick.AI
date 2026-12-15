@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text.Json;
 using Herrick.AI.Desktop.Services;
 using Microsoft.Win32;
 
@@ -20,8 +19,13 @@ sealed class Tray : ApplicationContext
         var ui = SynchronizationContext.Current!;
         icon = new NotifyIcon { Icon = AppIcon(), Text = "Herrick.AI", ContextMenuStrip = menu, Visible = true };
         menu.Items.Add("Open dashboard", null, (_, _) => Shell.Open(options.Url));
+        // ai.json applies as soon as it's saved. The balloon says so, or what's wrong: then the last good settings stay.
         menu.Items.Add("Edit settings", null, (_, _) => Shell.Open(gateway.SettingsPath));
-        menu.Items.Add("Reload settings", null, (_, _) => Reload(gateway, poller));
+        gateway.SettingsSaved += error => ui.Post(_ =>
+        {
+            if (error == null) icon.ShowBalloonTip(3000, "Herrick.AI", "Settings applied.", ToolTipIcon.Info);
+            else icon.ShowBalloonTip(5000, "Herrick.AI", "ai.json was not applied: " + error.Message, ToolTipIcon.Error);
+        }, null);
         menu.Items.Add("Open data folder", null, (_, _) => Shell.Open(options.Folder));
         menu.Items.Add(new ToolStripSeparator());
         var startup = new ToolStripMenuItem("Start with Windows") { Checked = StartWithWindows.IsOn };
@@ -78,20 +82,6 @@ sealed class Tray : ApplicationContext
         }
         update.Text = UpdateText(updates);
         update.Enabled = true;
-    }
-
-    void Reload(Gateway gateway, Poller poller)
-    {
-        try
-        {
-            gateway.Reload();
-            icon.ShowBalloonTip(3000, "Herrick.AI", "Settings reloaded.", ToolTipIcon.Info);
-            _ = poller.CheckAsync(CancellationToken.None);
-        }
-        catch (Exception e) when (e is JsonException or ArgumentException or IOException or UnauthorizedAccessException)
-        {
-            icon.ShowBalloonTip(5000, "Herrick.AI", "ai.json was not applied: " + e.Message, ToolTipIcon.Error);
-        }
     }
 
     void Toggle(ToolStripMenuItem startup)

@@ -8,9 +8,9 @@ namespace Herrick.AI.Desktop.Services;
 /// The HerrickAI clients: one from the Desktop's ai.json, for apps that send no settings, and one for each app's own
 /// ai.json, made from it, so every client shares what it learns about a connection set up the same way. Every attempt
 /// is saved to the database with the app that asked, and a monthly budget counts what the database recorded for its
-/// connection, whichever app spent it.
+/// connection, whichever app spent it. The Desktop's ai.json applies as soon as it is saved.
 /// </summary>
-sealed class Gateway
+sealed class Gateway : IDisposable
 {
     /// <summary>The header an app sends its own ai.json in, as one line of JSON.</summary>
     public const string SettingsHeader = "X-Herrick-Settings";
@@ -19,20 +19,40 @@ sealed class Gateway
 
     readonly string settingsPath;
     readonly ConcurrentDictionary<string, HerrickAI> apps = new();
+    readonly FileSystemWatcher watcher;
+    readonly System.Threading.Timer quiet;
+    readonly Lock applying = new();
+    // ai.json as last read, whether it applied or not, and how many reads in a row failed.
+    string read;
+    int failedReads;
 
     public Gateway(string settingsPath, UsageDb db)
     {
         this.settingsPath = settingsPath;
-        Client = new HerrickAI(Settings.Load(settingsPath))
+        read = File.ReadAllText(settingsPath);
+        Client = new HerrickAI(Settings.Parse(read))
         {
             OnAttempt = attempt => db.SaveAttempt(attempt, App.Value),
             SpentThisMonth = route => db.SpentThisMonth(route.Id)
         };
+        // An editor saves in a few steps, so the file is read once it has been quiet for half a second.
+        quiet = new System.Threading.Timer(_ => Apply());
+        watcher = new FileSystemWatcher(Path.GetDirectoryName(settingsPath)!, Path.GetFileName(settingsPath))
+        {
+            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
+        };
+        watcher.Changed += (_, _) => WaitForQuiet();
+        watcher.Created += (_, _) => WaitForQuiet();
+        watcher.Renamed += (_, _) => WaitForQuiet();
+        watcher.EnableRaisingEvents = true;
     }
 
     public string SettingsPath => settingsPath;
     /// <summary>The client for the Desktop's own ai.json.</summary>
     public HerrickAI Client { get; private set; }
+
+    /// <summary>Raised after ai.json is saved and read: with null when it applied, or with why it didn't.</summary>
+    public event Action<Exception?>? SettingsSaved;
 
     /// <summary>The client for the ai.json a request carries, or the Desktop's own when it carries none.</summary>
     /// <exception cref="System.Text.Json.JsonException">The app's ai.json isn't valid settings. The message says why.</exception>
@@ -45,9 +65,47 @@ sealed class Gateway
         return apps.GetOrAdd(json, settings => Client.With(Settings.Parse(settings)));
     }
 
-    /// <summary>
-    /// Applies an edited ai.json, keeping what was learned about the connections still set up the same way. When the
-    /// file is invalid, it throws and the current client stays.
-    /// </summary>
-    public void Reload() => Client = Client.With(Settings.Load(settingsPath));
+    void WaitForQuiet() => quiet.Change(500, Timeout.Infinite);
+
+    // Applies the saved ai.json, keeping what was learned about the connections still set up the same way. A file with
+    // a mistake changes nothing: the last good settings stay. Nothing here may throw, as no one would catch it.
+    void Apply()
+    {
+        lock (applying)
+        {
+            string text;
+            try { text = File.ReadAllText(settingsPath); }
+            catch (Exception e)
+            {
+                // The editor may still be writing or replacing it, so it tries again for a few seconds.
+                if (++failedReads < 10) WaitForQuiet();
+                else Saved(e);
+                return;
+            }
+            failedReads = 0;
+            if (text == read) return;
+            read = text;
+            try { Client = Client.With(Settings.Parse(text)); }
+            catch (Exception e)
+            {
+                Saved(e);
+                return;
+            }
+            Saved(null);
+        }
+    }
+
+    void Saved(Exception? error)
+    {
+        failedReads = 0;
+        // A listener that fails, such as the tray while the app closes, mustn't take the app down.
+        try { SettingsSaved?.Invoke(error); }
+        catch (Exception) { }
+    }
+
+    public void Dispose()
+    {
+        watcher.Dispose();
+        quiet.Dispose();
+    }
 }

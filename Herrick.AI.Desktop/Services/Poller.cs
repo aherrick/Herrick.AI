@@ -35,6 +35,8 @@ sealed class Poller(Gateway gateway, UsageDb db, DesktopOptions options) : Backg
 
     protected override async Task ExecuteAsync(CancellationToken stopping)
     {
+        // Saved settings can bring new connections, so they're checked at once.
+        gateway.SettingsSaved += error => { if (error == null) _ = CheckAsync(stopping); };
         using var timer = new PeriodicTimer(options.PollInterval);
         do await CheckAsync(stopping);
         while (await timer.WaitForNextTickAsync(stopping));
