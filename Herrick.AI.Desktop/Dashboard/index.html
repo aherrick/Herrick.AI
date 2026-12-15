@@ -41,8 +41,6 @@
   button:hover { background: var(--wash); }
   button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
   button:disabled { cursor: default; opacity: .6; }
-  button.link { border: 0; padding: 0; background: none; color: var(--accent); font-size: inherit; }
-  button.link:hover { background: none; text-decoration: underline; }
   .banner { margin: 16px 0 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--critical); }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
   .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
@@ -294,14 +292,12 @@ function renderConnections(data, colors) {
   }));
 }
 
-// A monthly budget: what is left, and a way to count what was spent elsewhere, such as on another computer.
+// A monthly budget: what is left of it, from what this app has spent.
 function budget(c) {
   const left = Math.max(0, c.monthlyBudget - c.spentThisMonth);
   const share = c.monthlyBudget > 0 ? 100 * left / c.monthlyBudget : 0;
   const level = share <= 0 ? 'critical' : share <= 20 ? 'warning' : 'accent';
   const now = new Date(), renews = new Date(now.getFullYear(), now.getMonth() + 1, 1);
-  const set = el('button', { type: 'button', class: 'link' }, 'Set what was spent');
-  set.addEventListener('click', () => setSpent(c));
   return el('div', { class: 'meters' },
     el('span', { class: 'name' }, 'Budget'),
     el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
@@ -309,19 +305,7 @@ function budget(c) {
       el('span', { style: `width:${share}%` })),
     el('span', { class: 'figure' }, `${usd(left)} left`),
     el('span', { class: 'reset muted' }, `${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent this month, renews `
-      + `${renews.toLocaleDateString([], { month: 'short', day: 'numeric' })}. `, set));
-}
-
-async function setSpent(c) {
-  const answer = prompt(`What has ${c.id} spent this month in all, in dollars? Take it from the provider's billing, `
-    + 'so that spending on other computers counts too.', c.spentThisMonth.toFixed(2));
-  if (answer == null) return;
-  const dollars = Number(answer.replace(/[$,\s]/g, ''));
-  if (!Number.isFinite(dollars) || dollars < 0) { alert('Enter an amount in dollars, such as 12.50.'); return; }
-  const response = await fetch('/api/spending', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ connection: c.id, spentThisMonth: dollars }) });
-  if (!response.ok) alert(`It was not saved: HTTP ${response.status}`);
-  load();
+      + `${renews.toLocaleDateString([], { month: 'short', day: 'numeric' })}.`));
 }
 
 function meter(limit) {

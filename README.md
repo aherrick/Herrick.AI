@@ -292,12 +292,7 @@ Name your app in an `X-Herrick-App` header, such as `X-Herrick-App: my-app`, and
 
 A `503` or `502` lists the attempts in its `herrick` object too. To see what is left before sending anything, `GET http://localhost:7341/api/connections` lists every connection in the order tried, with its status, allowances, monthly budget and what it spent this month: the app's own, with an `X-Herrick-Settings` header. Add `?refresh=true` to check the free allowances first.
 
-The app counts what each answer cost, so a `monthlyBudget` needs nothing more. Spending on another computer isn't recorded here: choose **Set what was spent** under the budget on the dashboard, and enter the month's total from the provider's billing. Or post it:
-
-```powershell
-Invoke-RestMethod http://localhost:7341/api/spending -Method Post -ContentType application/json `
-  -Body '{"connection":"azureFoundry-api","spentThisMonth":42.50}'
-```
+The app counts what each answer cost, so a `monthlyBudget` needs nothing more. It counts only what this app sends: when two computers use the same key, give each its own share of the budget.
 
 | Setting | What it does |
 | --- | --- |

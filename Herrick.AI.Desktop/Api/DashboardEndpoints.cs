@@ -12,8 +12,6 @@ namespace Herrick.AI.Desktop.Api;
 /// </summary>
 static class DashboardEndpoints
 {
-    sealed record Spending(string Connection, decimal SpentThisMonth);
-
     public static void MapDashboard(this WebApplication app)
     {
         var page = Page();
@@ -42,19 +40,6 @@ static class DashboardEndpoints
                 return Results.BadRequest(new { error = new { message = "The app's ai.json: " + e.Message } });
             }
             return Results.Ok((await client.GetAvailabilityAsync(refresh == true, ct)).Select(c => Connection(c, db)));
-        });
-        // What a connection spent this month in all, as its billing shows it, such as with another computer's use. The
-        // readings are checked again, so the dashboard shows at once whether the budget is spent.
-        app.MapPost("/api/spending", async (Spending spending, Gateway gateway, UsageDb db, Poller poller, CancellationToken ct) =>
-        {
-            // A misspelled connection would quietly count for nothing, so only a configured one is accepted.
-            var connections = await gateway.Client.GetAvailabilityAsync(ct: ct);
-            if (spending.SpentThisMonth < 0 || !connections.Any(c => c.Route.Id == spending.Connection))
-                return Results.BadRequest(new { error = new {
-                    message = "Name a configured connection, such as azureFoundry-api, and what it spent this month in dollars." } });
-            db.SetSpentThisMonth(spending.Connection, spending.SpentThisMonth);
-            await poller.CheckAsync(ct);
-            return Results.NoContent();
         });
     }
 

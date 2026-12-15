@@ -9,7 +9,6 @@ namespace Herrick.AI.Desktop.Data;
 /// </summary>
 sealed class UsageDb
 {
-    // spent_elsewhere holds what a connection spent in a month that isn't in attempts, such as on another computer.
     const string Schema = """
         PRAGMA journal_mode = WAL;
         CREATE TABLE IF NOT EXISTS attempts (
@@ -38,11 +37,6 @@ sealed class UsageDb
             resets_at TEXT,
             PRIMARY KEY (connection, name, checked_at)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS limits_checked_at ON limits (checked_at);
-        CREATE TABLE IF NOT EXISTS spent_elsewhere (
-            month TEXT NOT NULL,
-            connection TEXT NOT NULL,
-            dollars REAL NOT NULL,
-            PRIMARY KEY (month, connection)) WITHOUT ROWID;
         """;
 
     public sealed record Prompts(long Sent, long Answered);
@@ -72,7 +66,7 @@ sealed class UsageDb
             foreach (var (old, renamed) in new[] { ("claude-local", "claude-cli"), ("openai-local", "openai-cli"),
                 ("gemini-local", "gemini-cli"), ("grok-local", "grok-cli"), ("ollama-local", "ollama"),
                 ("foundryLocal-local", "foundryLocal") })
-                foreach (var table in new[] { "attempts", "limits", "spent_elsewhere" })
+                foreach (var table in new[] { "attempts", "limits" })
                     Run(db, $"UPDATE OR IGNORE {table} SET connection = $new WHERE connection = $old",
                         ("$new", renamed), ("$old", old));
             Run(db, "PRAGMA user_version = 1");
@@ -131,17 +125,16 @@ sealed class UsageDb
             Long(row, 4), Double(row, 5), Double(row, 6)), ("$since", Time(since)));
 
     /// <summary>
-    /// What a connection has spent this calendar month: the costs recorded here, and what was spent elsewhere. If the
-    /// records can't be read, the answer is too much to spend, so a connection with a budget waits.
+    /// What a connection has spent this calendar month, from the costs recorded here. If the records can't be read, the
+    /// answer is too much to spend, so a connection with a budget waits.
     /// </summary>
     public decimal SpentThisMonth(string connection)
     {
         try
         {
             return (decimal)Query("""
-                SELECT IFNULL((SELECT SUM(cost_usd) FROM attempts WHERE connection = $connection AND at >= $since), 0)
-                    + IFNULL((SELECT dollars FROM spent_elsewhere WHERE month = $month AND connection = $connection), 0)
-                """, row => row.GetDouble(0), ("$connection", connection), ("$since", Time(MonthStart)), ("$month", Month))[0];
+                SELECT IFNULL(SUM(cost_usd), 0) FROM attempts WHERE connection = $connection AND at >= $since
+                """, row => row.GetDouble(0), ("$connection", connection), ("$since", Time(MonthStart)))[0];
         }
         catch (SqliteException e)
         {
@@ -150,15 +143,8 @@ sealed class UsageDb
         }
     }
 
-    /// <summary>Sets what a connection spent this month in all, as its provider's billing shows it.</summary>
-    public void SetSpentThisMonth(string connection, decimal total) => Save(db => Run(db, """
-        INSERT OR REPLACE INTO spent_elsewhere VALUES ($month, $connection,
-            $total - IFNULL((SELECT SUM(cost_usd) FROM attempts WHERE connection = $connection AND at >= $since), 0))
-        """, ("$month", Month), ("$connection", connection), ("$total", (double)total), ("$since", Time(MonthStart))));
-
     // Budgets follow the local calendar month.
     static DateTimeOffset MonthStart => new(new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1));
-    static string Month => DateTime.Now.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
     /// <summary>Answers per connection in each local hour or day.</summary>
     public IReadOnlyList<Point> Answers(DateTimeOffset since, bool hourly) => Query("""
