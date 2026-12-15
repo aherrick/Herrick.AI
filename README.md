@@ -10,7 +10,7 @@ One .NET 10 client for the AI plans and keys you already have. It uses your plan
 dotnet add package Herrick.AI
 ```
 
-Install and sign in to the providers you want using the table below. Put this in `ai.json` beside your executable or in your working directory.
+Install and sign in to the providers you want using the table below. Put this in `ai.json` in your working directory or beside your executable. An app without one uses the `ai.json` that [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app) keeps in `%LOCALAPPDATA%\Herrick.AI`, so every app on the computer can share one.
 
 ```json
 {
@@ -74,6 +74,8 @@ For local servers, `"model": "auto"` selects an available model. Foundry require
 | `model` / `effort` | Provider settings, optionally overridden inside a mode. Omit `effort` for the provider's default. |
 | `metered` | Whether a connection bills per use. `api` defaults to `true`, `local` to `false`. |
 | `allowMetered` | Disabled by default. Enable to allow metered connections and a plan's paid overage. |
+| `price` | Dollars per million tokens, `input`, `output` and optionally `cachedInput`, on a provider or one of its modes. It fills in a cost that an answer didn't report. |
+| `monthlyBudget` | The most an `api` or `local` connection may spend in a calendar month, in dollars. A metered one runs without `allowMetered` until it is spent. Needs a `price`. |
 | `keyEnv` / `endpointEnv` | The environment variables that hold an API's key, and Azure Foundry's endpoint |
 | `cliPath` / `endpoint` | A CLI or local server that isn't the usual one. Leave them out, or `null`, for the defaults. |
 | `fetchQuota` | Enabled by default. Reads free allowance checks before sending. |
@@ -84,7 +86,9 @@ For an API, set `api.keyEnv` to the name of an environment variable holding your
 
 What you already pay for always comes first. With `allowMetered` on, metered connections and a plan's paid overage are tried only after every plan and local model has had its turn, however high they are in the file.
 
-The supplied [ai.json](ai.json) lists every provider and every setting, with `null` where the default applies. Out of the box, the metered APIs are off and the free-tier Gemini API waits for its key, so only the CLIs and local models run. Add, remove or move entries to choose your chain. Remove a provider to stop using it, or remove just its `local` or `api` entry to stop that connection. There is no `enabled` setting. The SDK stops at the first valid response.
+A monthly budget lets one metered connection run without `allowMetered`, as when a monthly credit pays for it. It needs a `price`, because most APIs don't say what an answer cost, and the client must know what was spent this month: set `ai.SpentThisMonth`, or send prompts through [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app), which records every answer's cost. Without either, a connection with a budget is skipped as `budget not tracked`. Once its spending reaches the budget, it is skipped as `monthly budget reached` until local midnight on the first of next month. Like any metered connection, it waits for the plans to have their turn first. A native batch's cost is known only later, so a budget doesn't cover one: without `allowMetered`, a batch runs its prompts one at a time instead, each like any other prompt.
+
+The supplied [ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json) lists every provider and every setting, with `null` where the default applies. Out of the box, the metered APIs are off and the free-tier Gemini API waits for its key, so only the CLIs and local models run. Add, remove or move entries to choose your chain. Remove a provider to stop using it, or remove just its `local` or `api` entry to stop that connection. There is no `enabled` setting. The SDK stops at the first valid response.
 
 ## Allowances, cache and logs
 
@@ -94,7 +98,7 @@ The supplied [ai.json](ai.json) lists every provider and every setting, with `nu
 | Claude Code and cloud APIs | Reported with every answer and error: plan windows, rate-limit headers and `Retry-After` |
 | Foundry Local and Ollama | No allowance, only whether a model is loaded |
 
-An exhausted connection waits until the latest reset it reported. A failure without a reset waits `cooldownSeconds`. An unknown allowance allows a normal attempt. Nothing is estimated from tokens or prices: plans report percentages of their windows, and API headers already report what is left after each call. A new client starts with an empty cache. Conversation history is never kept.
+An exhausted connection waits until the latest reset it reported. A failure without a reset waits `cooldownSeconds`. An unknown allowance allows a normal attempt. Allowances aren't estimated from tokens: plans report percentages of their windows, and API headers already report what is left after each call. Only a monthly budget counts dollars. A new client starts with an empty cache. Conversation history is never kept.
 
 To see what is left without sending a prompt:
 
@@ -105,7 +109,7 @@ foreach (var connection in await ai.GetAvailabilityAsync())
 
 Each entry also has its `Limits` (name, remaining, unit and reset time), `RetryAt` and `CheckedAt`. Pass `refresh: true` to run the free checks now. A dashboard can call it on a timer.
 
-`reply.Usage` exposes reported tokens and costs. `reply.Limits` exposes the answering connection's allowances. `reply.Attempts` lists every skip, failure and answer. Set `ai.OnAttempt` to receive each attempt as it happens, or `ai.CanUse` to veto a connection from your own code, such as a spending ledger.
+`reply.Usage` has the reported tokens and the cost: `CostUsd` when the connection bills, or `ApiEquivalentUsd`, what a plan's answer would have cost at API prices. A cost the provider didn't report comes from the connection's `price`, and stays unknown without one. `reply.Limits` exposes the answering connection's allowances. `reply.Attempts` lists every skip, failure and answer. Set `ai.OnAttempt` to receive each attempt as it happens, or `ai.CanUse` to veto a connection from your own code.
 
 Logs capture checks, skips, failures, successes, latency, usage and resets. They exclude prompts, answers and API keys. On Windows, find them under `%LOCALAPPDATA%\Herrick.AI\logs`. Missing usage stays unknown.
 
@@ -194,21 +198,23 @@ Cancelling stops remaining individual requests. It does not undo completed calls
 | Processing | Native jobs can take hours; check status yourself. Individual fallback runs sequentially during submission. No background polling or automatic item retry. |
 | Results | Per-request errors are returned. Gemini uses inline submission and inline results. No automatic splitting or file cleanup. |
 
-Native batch pricing can reduce costs compared with individual inference. **Individual fallback does not receive a batch discount.** See [OpenAI](https://developers.openai.com/api/docs/guides/batch), [Claude](https://platform.claude.com/docs/en/build-with-claude/batch-processing) and [Gemini](https://ai.google.dev/gemini-api/docs/batch-api) for current pricing, supported models, quotas and retention. Native batch quota is separate from normal inference quota. Token usage is reported when available; the SDK does not invent a dollar cost.
+Native batch pricing can reduce costs compared with individual inference. **Individual fallback does not receive a batch discount.** See [OpenAI](https://developers.openai.com/api/docs/guides/batch), [Claude](https://platform.claude.com/docs/en/build-with-claude/batch-processing) and [Gemini](https://ai.google.dev/gemini-api/docs/batch-api) for current pricing, supported models, quotas and retention. Native batch quota is separate from normal inference quota. Native batch results report tokens when available, without a dollar cost.
 
-Provider prompt caching follows provider defaults. This batch feature adds no response cache or explicit prompt-cache controls. Batch protocols are covered by offline tests; paid live batch submissions have not been tested.
+Provider prompt caching follows provider defaults. This batch feature adds no response cache or explicit prompt-cache controls. Batch protocols are covered by the offline tests in `Herrick.AI.Tests`; paid live batch submissions have not been tested.
 
-Batch logs track job IDs, request IDs, statuses and reported usage. Remote processing time and dollar costs are not estimated.
+Batch logs track job IDs, request IDs, statuses and reported usage. Remote processing time and a native batch's dollar cost are not estimated.
 
 ## Desktop app
 
 `Herrick.AI.Desktop` is a Windows tray app built on the SDK. It records usage in a small SQLite database, shows it on a local dashboard, and offers your connections to other tools through an OpenAI-compatible endpoint.
 
+Download `Herrick.AI.Desktop-win-x64.exe` from the [latest release](https://github.com/aherrick/Herrick.AI/releases/latest), or `Herrick.AI.Desktop-win-arm64.exe` for an Arm PC, and run it from any folder. It is one file with .NET inside. The exe isn't signed, so Windows may warn about it the first time: choose **More info**, then **Run anyway**. To update, choose **Exit** from the tray menu, replace the exe with the new one under the same name, and start it again. Or run it from the source:
+
 ```powershell
 dotnet run --project Herrick.AI.Desktop
 ```
 
-Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status and plan windows, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, answers per connection, and how each plan's allowance moved. Right-click the icon to check allowances now, edit or reload settings, open the data folder, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
+Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status, plan windows and monthly budget, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved. Right-click the icon to check allowances now, edit or reload settings, open the data folder, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
 
 Point any OpenAI-compatible tool at `http://localhost:7341/v1`, with model `herrick-ai` and any API key. Each request goes through your connections with normal failover and is recorded.
 
@@ -219,14 +225,34 @@ Invoke-RestMethod http://localhost:7341/v1/chat/completions -Method Post -Conten
 
 The conversation in each request becomes one fresh prompt. System and developer messages become its instructions. Images are accepted as data URLs and keep their place in the conversation. A streaming request receives the whole answer as one chunk. `json_object` answers are cleaned like `AsJson()`, and a `json_schema` response format is enforced and checked like a `Prompt` schema. Tool calls are not supported.
 
-| Setting in `appsettings.json` | What it does |
+Name your app in an `X-Herrick-App` header, such as `X-Herrick-App: my-app`, and the dashboard shows its prompts, tokens and costs on their own row. Besides OpenAI's fields, an answer has a `herrick` object: the `connection` that answered, its `model`, and every attempt with its status, tokens and cost.
+
+| Status | What happened |
+| --- | --- |
+| `200` | A connection answered. |
+| `503` | No connection could take the prompt, so nothing was sent. A `Retry-After` header says when one can. |
+| `502` | The connections that tried it failed. |
+| `400` | The request isn't one the endpoint supports, such as a tool call. |
+
+A `503` or `502` lists the attempts in its `herrick` object too. To see what is left before sending anything, `GET http://localhost:7341/api/connections` lists every connection in the order tried, with its status, allowances, monthly budget and what it spent this month.
+
+The app counts what each answer cost, so a `monthlyBudget` needs nothing more. Spending on another computer isn't recorded here: choose **Set what was spent** under the budget on the dashboard, and enter the month's total from the provider's billing. Or post it:
+
+```powershell
+Invoke-RestMethod http://localhost:7341/api/spending -Method Post -ContentType application/json `
+  -Body '{"connection":"azureFoundry-api","spentThisMonth":42.50}'
+```
+
+| Setting | What it does |
 | --- | --- |
 | `Desktop:Port` | Where the dashboard and API listen, on this machine only. Default 7341. |
 | `Desktop:PollMinutes` | How often allowances are checked, for free. Default 5. |
 | `Desktop:DataFolder` | Holds `ai.json`, `usage.db` and the logs. Default `%LOCALAPPDATA%\Herrick.AI`. |
 | `Desktop:Tray` | Set to `false` to run the server without the tray icon. |
 
-The first run copies the sample `ai.json` into the data folder. Edit that copy, then choose **Reload settings**. The database keeps one row per attempt and per allowance reading, never prompts, images or answers. Only requests sent through the app are recorded. Apps that call the SDK directly keep their usage to themselves.
+Put settings in an `appsettings.json` beside the exe, such as `{ "Desktop": { "Port": 7400 } }`, or pass them when you start it, such as `--Desktop:Port=7400`.
+
+The first run copies the sample `ai.json` into the data folder. Edit that copy, then choose **Reload settings**. The database keeps one row per attempt, with the app that sent it, and per allowance reading, never prompts, images or answers. Only requests sent through the app are recorded. Apps that call the SDK directly keep their usage to themselves.
 
 The server answers only requests addressed to this machine, and refuses requests from other web pages.
 
@@ -238,18 +264,23 @@ Requires the .NET 10 SDK.
 dotnet build
 dotnet run --project Herrick.AI.Sample
 dotnet run --project Herrick.AI.Sample -- --quota
-dotnet run --project Herrick.AI.Sample -- --test
+dotnet test --project Herrick.AI.Tests
 dotnet run --project Herrick.AI.Desktop
+dotnet publish Herrick.AI.Desktop -r win-x64
 dotnet pack Herrick.AI -c Release -o artifacts
 ```
 
 Or open `Herrick.AI.slnx`, set `Herrick.AI.Sample` as startup and press F5. Submit an empty prompt to exit. `--quota` prints every connection's availability.
 
-The tests run offline. Packages are built into `artifacts`. Add that folder as a local NuGet source to install `Herrick.AI` in another project.
+The tests run offline: they stand in for each provider and signed-in CLI, so nothing is called or billed. `global.json` has `dotnet test` run them with Microsoft.Testing.Platform. `dotnet publish` makes the same one-file exe as a release, in `Herrick.AI.Desktop/bin/Release/net10.0-windows/win-x64/publish`; use `-r win-arm64` for an Arm PC. Packages are built into `artifacts`. Add that folder as a local NuGet source to install `Herrick.AI` in another project.
 
 GitHub Actions builds the solution and runs the offline tests on Linux, on pushes to `main` and pull requests.
 
+To release, raise `<Version>` in `Herrick.AI/Herrick.AI.csproj` and push it to `main`. Once the offline tests pass, the package goes to nuget.org and the Desktop exes to a GitHub release, both under that version. A version that is out already is skipped.
+
 ## Code layout
+
+`Herrick.AI` is the SDK, the NuGet package. `Herrick.AI.Desktop` is the tray app, `Herrick.AI.Sample` a console app to try your settings, and `Herrick.AI.Tests` the offline tests.
 
 | In `Herrick.AI` | What it holds |
 | --- | --- |
@@ -269,4 +300,4 @@ To add a provider, write one class in `Providers` that turns one prompt into one
 
 Then add one line to the table in `Provider.Create`, and a property to `Settings`.
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](https://github.com/aherrick/Herrick.AI/blob/main/LICENSE).

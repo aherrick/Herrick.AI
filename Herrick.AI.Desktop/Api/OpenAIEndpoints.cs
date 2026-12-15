@@ -12,7 +12,8 @@ namespace Herrick.AI.Desktop.Api;
 /// An OpenAI-compatible chat endpoint, so any tool that takes a base URL can use your connections with failover.
 /// Each request is a fresh prompt: the conversation it carries is written out as that prompt. Images arrive as data
 /// URLs, and stay where they are in the conversation. A json_schema response format is enforced and checked. Tool
-/// calls are not supported.
+/// calls are not supported. An app names itself with an X-Herrick-App header, and an answer says which connection
+/// gave it and what every attempt cost.
 /// </summary>
 static class OpenAIEndpoints
 {
@@ -36,6 +37,7 @@ static class OpenAIEndpoints
     static async Task<IResult> CompleteAsync(HttpContext context, Gateway gateway)
     {
         var ct = context.RequestAborted;
+        Gateway.App.Value = App(context.Request);
         var folder = Directory.CreateTempSubdirectory("herrick-ai-desktop-");
         try
         {
@@ -54,7 +56,11 @@ static class OpenAIEndpoints
             if (e.RetryAt is { } retry)
                 context.Response.Headers.RetryAfter =
                     Math.Max(1, (int)Math.Ceiling((retry - DateTimeOffset.UtcNow).TotalSeconds)).ToString();
-            return Error(503, "No connection could answer: " + e.Message, "unavailable");
+            // When every connection was skipped, nothing was sent, so the same request can come back later. Otherwise
+            // the connections that tried it failed.
+            return e.Attempts.All(a => a.Skipped)
+                ? Error(503, "No connection can answer now: " + e.Message, "unavailable", e.Attempts)
+                : Error(502, "No connection answered: " + e.Message, "failed", e.Attempts);
         }
         finally
         {
@@ -150,11 +156,14 @@ static class OpenAIEndpoints
         return path;
     }
 
+    // Besides OpenAI's fields: the connection that answered, the model the settings give it, and every attempt with
+    // its status, tokens and cost.
     static object Completion(Result result, string text) => new
     {
         id = Id(result), @object = "chat.completion", created = Created(), model = result.Model,
         choices = new[] { new { index = 0, message = new { role = "assistant", content = text }, finish_reason = "stop" } },
-        usage = Usage(result)
+        usage = Usage(result),
+        herrick = new { connection = result.Route.Id, model = result.Route.Model, attempts = result.Attempts }
     };
 
     // The answer arrives whole, so a streaming client receives it as one chunk.
@@ -188,8 +197,18 @@ static class OpenAIEndpoints
         catch (JsonException) { return result.Text; }
     }
 
-    static IResult Error(int status, string message, string type) =>
-        Results.Json(new { error = new { message, type, code = (string?)null } }, statusCode: status);
+    static IResult Error(int status, string message, string type, IReadOnlyList<Attempt>? attempts = null)
+    {
+        var error = new { message, type, code = (string?)null };
+        return Results.Json(attempts == null ? new { error } : (object)new { error, herrick = new { attempts } },
+            statusCode: status);
+    }
+
+    // The name an app gives itself, kept short and printable for the dashboard.
+    static string? App(HttpRequest request) =>
+        request.Headers["X-Herrick-App"].ToString().Trim() is { Length: > 0 } name
+            ? new string([.. name.Where(c => !char.IsControl(c)).Take(64)])
+            : null;
 
     // Requests come from many tools, so read them leniently: a field of the wrong shape counts as missing.
     static JsonNode? Get(JsonNode? node, string name) => node is JsonObject item ? item[name] : null;

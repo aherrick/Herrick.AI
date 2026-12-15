@@ -30,9 +30,9 @@ jobs:
           dotnet-version: 10.0.x
       - name: Build
         run: dotnet build Herrick.AI.slnx --configuration Release
-      # The sample stands in for each signed-in CLI, so no provider is called.
-      - name: Offline checks
-        run: dotnet run --project Herrick.AI.Sample --configuration Release --no-build -- --test
+      # The tests stand in for each provider and signed-in CLI, so none is called.
+      - name: Test
+        run: dotnet test --project Herrick.AI.Tests --configuration Release --no-build
       - name: Pack
         run: dotnet pack Herrick.AI/Herrick.AI.csproj --configuration Release --no-build --output artifacts
       - name: Log in to nuget.org

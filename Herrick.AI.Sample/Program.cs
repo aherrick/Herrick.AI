@@ -1,18 +1,11 @@
 using Herrick.AI;
 using System.Text.Json;
 
-// The offline checks use this same executable as a stand-in for a signed-in CLI.
-if (Environment.GetEnvironmentVariable("HERRICK_AI_FIXTURE") == "offline-test")
-    return await Checks.FakeCli(args);
-
-if (args is ["--test"])
-    return await Checks.Run();
-
 var showAttempts = args is ["--live", ..];
 if (showAttempts) args = args[1..];
 if (!showAttempts && args is not ["--quota"] && args.Length > 0 && args[0].StartsWith('-'))
 {
-    Console.Error.WriteLine("Run without arguments for a prompt, or use --quota, --test or [--live] \"your prompt\" [image.jpg ...]");
+    Console.Error.WriteLine("Run without arguments for a prompt, or use --quota or [--live] \"your prompt\" [image.jpg ...]");
     return 2;
 }
 

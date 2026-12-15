@@ -33,6 +33,8 @@ static class Server
             TimeSpan.FromMinutes(Math.Max(1, section.GetValue("PollMinutes", 5))), section.GetValue("Tray", true));
 
         builder.WebHost.UseUrls($"http://localhost:{port}");
+        // A prompt with a few dozen photos is more than Kestrel's usual 30 MB once they are encoded.
+        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = 256 * 1024 * 1024);
         // Requests must name this machine, which stops a web page reaching the server through DNS rebinding.
         builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1;[::1]";
         builder.Services.AddSingleton(options);
@@ -55,11 +57,15 @@ static class Server
         return app;
     }
 
-    // The first run starts from the example ai.json that ships beside the app.
+    // The first run starts from the example ai.json built into the app.
     static string SettingsFile(string folder)
     {
         var path = Path.Combine(folder, "ai.json");
-        if (!File.Exists(path)) File.Copy(Path.Combine(AppContext.BaseDirectory, "ai.json"), path);
+        if (File.Exists(path)) return path;
+        using var example = typeof(Server).Assembly.GetManifestResourceStream("ai.json")
+            ?? throw new InvalidOperationException("The example ai.json is missing from the build.");
+        using var file = new FileStream(path, FileMode.CreateNew);
+        example.CopyTo(file);
         return path;
     }
 }

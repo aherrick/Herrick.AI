@@ -5,9 +5,14 @@ using Microsoft.AspNetCore.Http;
 
 namespace Herrick.AI.Desktop.Api;
 
-/// <summary>The dashboard page, the data it shows, and a button's worth of "check allowances now".</summary>
+/// <summary>
+/// The dashboard page and the data it shows, a button's worth of "check allowances now", and for apps, every
+/// connection with what it has left and its budget.
+/// </summary>
 static class DashboardEndpoints
 {
+    sealed record Spending(string Connection, decimal SpentThisMonth);
+
     public static void MapDashboard(this WebApplication app)
     {
         var page = Page();
@@ -21,6 +26,22 @@ static class DashboardEndpoints
         app.MapGet("/api/dashboard", (UsageDb db, Poller poller, int? days) => Dashboard(db, poller, days ?? 7));
         app.MapPost("/api/check", async (Poller poller, CancellationToken ct) =>
         {
+            await poller.CheckAsync(ct);
+            return Results.NoContent();
+        });
+        // Fresh readings for apps, in the order tried. Free checks over a minute old run first.
+        app.MapGet("/api/connections", async (Gateway gateway, UsageDb db, CancellationToken ct) =>
+            (await gateway.Client.GetAvailabilityAsync(ct: ct)).Select(c => Connection(c, db)));
+        // What a connection spent this month in all, as its billing shows it, such as with another computer's use. The
+        // readings are checked again, so the dashboard shows at once whether the budget is spent.
+        app.MapPost("/api/spending", async (Spending spending, Gateway gateway, UsageDb db, Poller poller, CancellationToken ct) =>
+        {
+            // A misspelled connection would quietly count for nothing, so only a configured one is accepted.
+            var connections = await gateway.Client.GetAvailabilityAsync(ct: ct);
+            if (spending.SpentThisMonth < 0 || !connections.Any(c => c.Route.Id == spending.Connection))
+                return Results.BadRequest(new { error = new {
+                    message = "Name a configured connection, such as azureFoundry-api, and what it spent this month in dollars." } });
+            db.SetSpentThisMonth(spending.Connection, spending.SpentThisMonth);
             await poller.CheckAsync(ct);
             return Results.NoContent();
         });
@@ -38,16 +59,21 @@ static class DashboardEndpoints
             days, hourly, since,
             checkedAt = poller.CheckedAt,
             error = db.Error ?? poller.Error,
-            connections = poller.Latest.Select(c => new
-            {
-                id = c.Route.Id, c.Route.Model, c.Route.Metered, c.Status, c.RetryAt, c.CheckedAt, c.Limits
-            }),
+            connections = poller.Latest.Select(c => Connection(c, db)),
             prompts = db.CountPrompts(since),
             usage = db.Usage(since),
+            apps = db.Apps(since),
             answers = db.Answers(since, hourly),
             allowance = db.Allowance(since, hourly)
         });
     }
+
+    static object Connection(Availability c, UsageDb db) => new
+    {
+        id = c.Route.Id, c.Route.Provider, c.Route.Mode, c.Route.Model, c.Route.Effort, c.Route.Metered,
+        c.Status, c.RetryAt, c.CheckedAt, c.Limits, c.Route.MonthlyBudget,
+        spentThisMonth = db.SpentThisMonth(c.Route.Id)
+    };
 
     static string Page()
     {

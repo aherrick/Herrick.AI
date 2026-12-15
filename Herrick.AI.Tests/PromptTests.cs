@@ -1,0 +1,116 @@
+using System.Net;
+using System.Text.Json.Nodes;
+
+namespace Herrick.AI.Tests;
+
+/// <summary>A Prompt carries text and images in order, instructions, and a schema you write.</summary>
+public class PromptTests : OfflineTest
+{
+    const string Built = """{"type":"object","additionalProperties":false,"required":["year"],"properties":{"year":{"type":"integer","minimum":1800}}}""";
+
+    async Task<(string Png, string Jpg)> Images()
+    {
+        var png = Path.Combine(Folder, "order.png");
+        var jpg = Path.Combine(Folder, "order.jpg");
+        await File.WriteAllBytesAsync(png, [1, 2, 3]);
+        await File.WriteAllBytesAsync(jpg, [4, 5, 6]);
+        return (png, jpg);
+    }
+
+    [Fact]
+    public async Task ApisGetPartsInOrderAndInstructionsAsTheSystemPrompt()
+    {
+        var (png, jpg) = await Images();
+        var prompt = new Prompt("Which is older?", "First:", Part.Image(png), "Second:", Part.Image(jpg))
+        {
+            Instructions = "You date houses."
+        };
+        const string Order = "Which is older?|First:|image/png|Second:|image/jpeg";
+        var bodies = new Dictionary<string, JsonNode>();
+        var stub = new Stub((req, body) =>
+        {
+            bodies[req.RequestUri!.Host] = JsonNode.Parse(body)!;
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+        });
+        using var http = new HttpClient(stub);
+        var apis = new HerrickAI(new() { OpenAI = Api(), Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Url) }, http);
+        await Assert.ThrowsAnyAsync<UnavailableException>(() => apis.QueryAsync(prompt));
+        static string Mime(string? url) => url?.Split(';')[0].Replace("data:", "") ?? "";
+        static string Join(JsonNode? parts, Func<JsonNode, string?> read) =>
+            string.Join("|", parts!.AsArray().Select(p => read(p!)));
+        var openai = bodies["api.openai.com"];
+        var claude = bodies["api.anthropic.com"];
+        var gemini = bodies["generativelanguage.googleapis.com"];
+        var foundry = bodies["stub.invalid"]["messages"]!.AsArray();
+        var (system, user) = (foundry[0]!, foundry[^1]!);
+        Assert.True((string?)openai["instructions"] == "You date houses." &&
+            Join(openai["input"]![0]!["content"], p => (string?)p["type"] == "input_image" ? Mime((string?)p["image_url"]) : (string?)p["text"]) == Order &&
+            (string?)claude["system"] == "You date houses." &&
+            Join(claude["messages"]![0]!["content"], p => (string?)p["source"]?["media_type"] ?? (string?)p["text"]) == Order &&
+            (string?)gemini["systemInstruction"]?["parts"]?[0]?["text"] == "You date houses." &&
+            Join(gemini["contents"]![0]!["parts"], p => (string?)p["inlineData"]?["mimeType"] ?? (string?)p["text"]) == Order &&
+            foundry.Count == 2 && (string?)system["role"] == "system" &&
+            (string?)system["content"] == "You date houses." &&
+            Join(user["content"], p => p["image_url"] is { } image ? Mime((string?)image["url"]) : (string?)p["text"]) == Order,
+            "APIs get text and images in the prompt's order, and its instructions as the system prompt");
+    }
+
+    [Fact]
+    public async Task ClisGetInstructionsFirstOrAsTheSystemPrompt()
+    {
+        var (png, _) = await Images();
+        var trace = Path.Combine(Folder, "prompt-trace.txt");
+        try
+        {
+            Environment.SetEnvironmentVariable(Trace, trace);
+            var labelled = new Prompt("What color?", "Front:", Part.Image(png)) { Instructions = "Answer in one word." };
+            var codex = await new HerrickAI(new() { OpenAI = Cli(), FetchQuota = false }).QueryAsync(labelled);
+            var codexInput = (string)JsonNode.Parse(File.ReadAllLines(trace)[^1])!["input"]!;
+            var cli = await new HerrickAI(new() { Claude = Cli() })
+                .QueryAsync(new Prompt("What color?") { Instructions = "Answer in one word." });
+            var claudeRun = JsonNode.Parse(File.ReadAllLines(trace)[^1])!;
+            Assert.True(codex.Provider == "openai" && codexInput.StartsWith("Answer in one word.") &&
+                codexInput.IndexOf("Front:", StringComparison.Ordinal) < codexInput.IndexOf("[Attached image 1]", StringComparison.Ordinal) &&
+                cli.Provider == "claude" && (string?)claudeRun["system"] == "Answer in one word." &&
+                !((string)claudeRun["input"]!).Contains("Answer in one word."),
+                "CLIs get instructions first, or as Claude Code's system prompt, and labels before their images");
+        }
+        finally { Environment.SetEnvironmentVariable(Trace, null); }
+    }
+
+    [Fact]
+    public async Task ASchemaYouWriteIsEnforced()
+    {
+        var sentSchemas = new List<string?>();
+        var stub = new Stub((req, body) =>
+        {
+            var format = JsonNode.Parse(body)!["text"]?["format"];
+            sentSchemas.Add((bool?)format?["strict"] == true ? format?["schema"]?.ToJsonString() : null);
+            var reply = JsonNode.Parse(Good)!;
+            reply["output"]![0]!["content"]![0]!["text"] = req.RequestUri!.Host == "api.openai.com"
+                ? "{\"year\": 1700}" : "```json\n{\"year\": 1925}\n```";
+            return Ok(reply.ToJsonString());
+        });
+        using var http = new HttpClient(stub);
+        var client = new HerrickAI(new() { OpenAI = Api(), Grok = Api() }, http);
+        var dated = await client.QueryAsync(new Prompt("When was it built?") { Schema = Built });
+        Assert.True(dated.Provider == "grok" && dated.Attempts[0].Status == "schema mismatch" &&
+            (int?)JsonNode.Parse(dated.AsJson())?["year"] == 1925 &&
+            sentSchemas.Count == 2 && sentSchemas.All(s => s == JsonNode.Parse(Built)!.ToJsonString()),
+            "A schema you write is enforced, checked, and its mismatches go to the next connection");
+        var calls = stub.Calls;
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => client.QueryAsync(new Prompt("x") { Schema = "{not json" }));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => client.QueryAsync<House>(new Prompt("x") { Schema = Built }));
+        await Assert.ThrowsAnyAsync<ArgumentException>(() => client.QueryAsync(new Prompt(" ")));
+        Assert.True(stub.Calls == calls, "An invalid schema, a schema with a type, or an empty prompt is refused before sending");
+    }
+
+    [Fact]
+    public async Task APromptCanAskForAType()
+    {
+        var (png, _) = await Images();
+        var typed = await new HerrickAI(new() { OpenAI = Cli(), FetchQuota = false })
+            .QueryAsync<House>(new Prompt("What color?", Part.Image(png)));
+        Assert.True(typed.Data.Color == "blue", "A Prompt can ask for a type");
+    }
+}

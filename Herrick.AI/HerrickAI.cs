@@ -10,8 +10,9 @@ namespace Herrick.AI;
 /// <summary>
 /// Sends each prompt to the first configured connection that can take it, and moves on when one is unavailable or
 /// fails. Plans and local models go first, in the order of your settings. Anything that bills per use (metered
-/// connections, and a plan's paid overage) goes last, again in your order, and only with allowMetered. Create one
-/// and keep it: it remembers cooldowns and allowances for its lifetime. Prompts never share history.
+/// connections, and a plan's paid overage) goes last, again in your order, and only with allowMetered or within a
+/// connection's monthly budget. Create one and keep it: it remembers cooldowns and allowances for its lifetime.
+/// Prompts never share history.
 /// </summary>
 /// <remarks>
 /// Allowances are known in two ways. Codex, Gemini CLI and Grok CLI can be checked for free, so a reading older than
@@ -34,7 +35,7 @@ public sealed partial class HerrickAI
     readonly TextLog? file;
     readonly ConcurrentDictionary<Type, TypedSchema> schemas = new();
 
-    /// <summary>Uses ai.json from the working directory, or else from beside the app.</summary>
+    /// <summary>Uses ai.json from the working directory, beside the app, or Herrick.AI.Desktop's folder.</summary>
     public HerrickAI() : this(Settings.Load()) { }
 
     /// <summary>Uses these settings. Pass an <see cref="HttpClient"/> only to route API calls through your own.</summary>
@@ -48,8 +49,13 @@ public sealed partial class HerrickAI
         if (settings.LogToFile) file = new TextLog(settings.LogDirectory, () => Now);
     }
 
-    /// <summary>Your own check before each attempt, such as a spending ledger. Return false to skip that route.</summary>
+    /// <summary>Your own check before each attempt. Return false to skip that route.</summary>
     public Func<Route, bool>? CanUse { get; set; }
+    /// <summary>
+    /// What a connection has spent this calendar month, in US dollars, for its monthlyBudget. Herrick.AI keeps no
+    /// records, so a connection with a budget is used only when this is set. Herrick.AI.Desktop sets it.
+    /// </summary>
+    public Func<Route, decimal>? SpentThisMonth { get; set; }
     /// <summary>Called just before a connection is sent a prompt.</summary>
     public Action<Route>? OnAttemptStarting { get; set; }
     /// <summary>Called for every skip, failure and answer, including batch work.</summary>
@@ -120,7 +126,7 @@ public sealed partial class HerrickAI
         await Task.WhenAll(connections.Where(c => ConfigSkip(c.Route) == null)
             .Select(c => CheckQuotaAsync(c, requestId, refresh, ct)));
         return connections.Select(c => new Availability(c.Route, Unavailable(c) ?? "available",
-            c.Wait(Now)?.Until, c.Limits ?? [], c.CheckedAt)).ToArray();
+            Wait(c)?.Until, c.Limits ?? [], c.CheckedAt)).ToArray();
     }
 
     async Task<Result> SendAsync(Prompt prompt, Action<string>? read, CancellationToken ct)
@@ -148,7 +154,7 @@ public sealed partial class HerrickAI
             {
                 var attempt = new Attempt(requestId, route.Id, status, skipped, route.Provider, route.Mode,
                     model ?? route.Model, route.Effort, Bills(connection), skipped ? null : timer.ElapsedMilliseconds,
-                    connection.Wait(Now)?.Until, usage, connection.Limits, repair);
+                    Wait(connection)?.Until, Priced(usage, connection), connection.Limits, repair);
                 attempts.Add(attempt);
                 Record(requestId, "attempt", attempt);
             }
@@ -171,7 +177,7 @@ public sealed partial class HerrickAI
             if (FetchQuota)
             {
                 await CheckQuotaAsync(connection, requestId, force: false, ct);
-                if (connection.Wait(Now) is { } wait)
+                if (Wait(connection) is { } wait)
                 {
                     Report(wait.Reason, skipped: true);
                     return null;
@@ -240,11 +246,36 @@ public sealed partial class HerrickAI
     bool Bills(Connection connection) => connection.Route.Metered || connection.InOverage(Now);
 
     /// <summary>Why a connection cannot be tried now, or null. Never sends anything.</summary>
-    string? Unavailable(Connection connection) => ConfigSkip(connection.Route) ?? connection.Wait(Now)?.Reason;
+    string? Unavailable(Connection connection) => ConfigSkip(connection.Route) ?? Wait(connection)?.Reason;
 
+    // A monthly budget lets a metered connection run without allowMetered, up to the budget.
     string? ConfigSkip(Route route) =>
-        route.Metered && !settings.AllowMetered ? "billing disabled" :
-        route.KeyEnv != null && Key(route).Length == 0 ? "key unavailable" : null;
+        route.Metered && !settings.AllowMetered && route.MonthlyBudget == null ? "billing disabled" :
+        route.KeyEnv != null && Key(route).Length == 0 ? "key unavailable" :
+        route.MonthlyBudget != null && SpentThisMonth == null ? "budget not tracked" : null;
+
+    /// <summary>Why a connection must wait, and until when: its monthly budget is spent, or its cooldown or allowance.</summary>
+    (string Reason, DateTimeOffset Until)? Wait(Connection connection)
+    {
+        if (connection.Route.MonthlyBudget is { } budget && SpentThisMonth?.Invoke(connection.Route) >= budget)
+        {
+            var now = Clock.GetLocalNow();
+            var next = new DateTime(now.Year, now.Month, 1).AddMonths(1);
+            return ("monthly budget reached", new DateTimeOffset(next, Clock.LocalTimeZone.GetUtcOffset(next)));
+        }
+        return connection.Wait(Now);
+    }
+
+    // A cost the provider didn't report comes from the connection's price. An attempt that bills has its cost in
+    // CostUsd; one a plan or a local model covered has what it would have cost in ApiEquivalentUsd.
+    Usage? Priced(Usage? usage, Connection connection)
+    {
+        if (usage == null) return null;
+        var price = connection.Route.Price?.Of(usage);
+        return Bills(connection)
+            ? usage with { CostUsd = usage.CostUsd ?? usage.ApiEquivalentUsd ?? price, ApiEquivalentUsd = null }
+            : usage with { ApiEquivalentUsd = usage.ApiEquivalentUsd ?? price };
+    }
 
     static string Key(Route route) =>
         route.KeyEnv is { } name ? Environment.GetEnvironmentVariable(name)?.Trim() ?? "" : "";
@@ -272,7 +303,7 @@ public sealed partial class HerrickAI
             // Paid overage is metered use, so it keeps an exhausted plan open only with allowMetered.
             connection.Remember(quota?.Limits ?? [], quota?.Overage == true && settings.AllowMetered, Now, Later);
             file?.Write(requestId, "quota", new { connection.Route.Id, status = quota == null ? "unavailable" : "available",
-                limits = quota?.Limits, retryAt = connection.Wait(Now)?.Until });
+                limits = quota?.Limits, retryAt = Wait(connection)?.Until });
         }
         finally { connection.CheckGate.Release(); }
     }

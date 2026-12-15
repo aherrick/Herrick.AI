@@ -18,13 +18,22 @@ public sealed class Settings
         RespectNullableAnnotations = true
     };
 
+    // Herrick.AI.Desktop keeps its settings here, so an app without its own uses the computer's.
+    static readonly string Shared = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Herrick.AI", "ai.json");
+
     readonly List<(string Name, ProviderSettings Provider)> providers = [];
     readonly HashSet<string> localFirst = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Reads ai.json from the working directory, or else from beside the app.</summary>
+    /// <summary>
+    /// Reads ai.json from the working directory, or beside the app, or else the one Herrick.AI.Desktop keeps in
+    /// Herrick.AI in the local app data folder, which every app on the computer can share.
+    /// </summary>
     public static Settings Load(string? path = null)
     {
-        path ??= File.Exists("ai.json") ? "ai.json" : Path.Combine(AppContext.BaseDirectory, "ai.json");
+        path ??= new[] { "ai.json", Path.Combine(AppContext.BaseDirectory, "ai.json"), Shared }.FirstOrDefault(File.Exists)
+            ?? throw new FileNotFoundException(
+                $"No ai.json in the working directory, beside the app, or in {Path.GetDirectoryName(Shared)}.", "ai.json");
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var settings = document.RootElement.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
         // Deserializing loses the order of "local" and "api" inside a provider, so read it from the document.
@@ -94,27 +103,36 @@ public sealed class Settings
     }
 }
 
-/// <summary>One provider. Configure "local", "api" or both; each may override the shared model and effort.</summary>
+/// <summary>One provider. Configure "local", "api" or both; each may override the shared model, effort and price.</summary>
 /// <param name="Model">The model both modes ask for, unless one names its own. "auto" picks a loaded local model.</param>
 /// <param name="Effort">A reasoning level such as "low" or "high". Leave it out for the provider's default.</param>
 /// <param name="Api">The provider's cloud API.</param>
 /// <param name="Local">The provider's CLI, or its model server on this machine.</param>
+/// <param name="Price">The model's price, for the costs the provider doesn't report.</param>
 public sealed record ProviderSettings(string Model, string? Effort = null, ApiSettings? Api = null,
-    LocalSettings? Local = null)
+    LocalSettings? Local = null, Price? Price = null)
 {
     internal Route[] Routes(string name)
     {
         var routes = new List<Route>();
         if (Api is { } api)
-            routes.Add(new(name, "api", api.Model ?? Model, api.Effort ?? Effort, api.Metered, api.KeyEnv, api.EndpointEnv));
+            routes.Add(new(name, "api", api.Model ?? Model, api.Effort ?? Effort, api.Metered, api.KeyEnv, api.EndpointEnv,
+                Price: api.Price ?? Price, MonthlyBudget: api.MonthlyBudget));
         if (Local is { } local)
             routes.Add(new(name, "local", local.Model ?? Model, local.Effort ?? Effort, local.Metered,
-                CliPath: local.CliPath, Endpoint: local.Endpoint));
+                CliPath: local.CliPath, Endpoint: local.Endpoint, Price: local.Price ?? Price,
+                MonthlyBudget: local.MonthlyBudget));
         foreach (var route in routes)
+        {
             // Effort reaches CLI arguments, so it must be a plain word.
             if (string.IsNullOrWhiteSpace(route.Model) || route.Effort is { } effort && !Regex.IsMatch(effort, "^[a-z0-9_-]+$")
-                || route.Mode == "api" && string.IsNullOrWhiteSpace(route.KeyEnv))
+                || route.Mode == "api" && string.IsNullOrWhiteSpace(route.KeyEnv) || route.MonthlyBudget < 0
+                || route.Price is { } price && (price.Input < 0 || price.Output < 0 || price.CachedInput < 0))
                 throw new ArgumentException($"Invalid configuration for {route.Id}.");
+            // Most providers don't say what a prompt cost, so without a price a budget would never fill up.
+            if (route.MonthlyBudget != null && route.Price == null)
+                throw new ArgumentException($"Give {route.Id} a price, so its monthly budget can count what it spends.");
+        }
         return routes.ToArray();
     }
 }
@@ -122,11 +140,17 @@ public sealed record ProviderSettings(string Model, string? Effort = null, ApiSe
 /// <summary>A cloud API. Its key is read from the environment variable named by KeyEnv, never from a file.</summary>
 /// <param name="KeyEnv">The environment variable that holds the API key.</param>
 /// <param name="EndpointEnv">The environment variable that holds the endpoint. Azure AI Foundry needs one.</param>
-/// <param name="Metered">True when calls cost money. Metered connections run only with allowMetered.</param>
+/// <param name="Metered">True when calls cost money. Metered connections run only with allowMetered or a budget.</param>
 /// <param name="Model">This mode's own model.</param>
 /// <param name="Effort">This mode's own reasoning level.</param>
+/// <param name="Price">This mode's own price.</param>
+/// <param name="MonthlyBudget">
+/// The most it may spend in a calendar month, in US dollars. A metered connection with a budget runs without
+/// allowMetered until the budget is spent. It needs a price, to count what each prompt cost, and the client must be
+/// told what was spent: Herrick.AI.Desktop does that.
+/// </param>
 public sealed record ApiSettings(string KeyEnv, string? EndpointEnv = null, bool Metered = true,
-    string? Model = null, string? Effort = null);
+    string? Model = null, string? Effort = null, Price? Price = null, decimal? MonthlyBudget = null);
 
 /// <summary>A CLI signed in to your subscription, or a model server on this machine.</summary>
 /// <param name="CliPath">The CLI to run, when it isn't the usual one on the PATH.</param>
@@ -134,5 +158,7 @@ public sealed record ApiSettings(string KeyEnv, string? EndpointEnv = null, bool
 /// <param name="Metered">True when this connection bills per use, such as a CLI without a plan.</param>
 /// <param name="Model">This mode's own model.</param>
 /// <param name="Effort">This mode's own reasoning level.</param>
+/// <param name="Price">This mode's own price.</param>
+/// <param name="MonthlyBudget">The most it may spend in a calendar month, in US dollars, with a price, as for an API.</param>
 public sealed record LocalSettings(string? CliPath = null, string? Endpoint = null, bool Metered = false,
-    string? Model = null, string? Effort = null);
+    string? Model = null, string? Effort = null, Price? Price = null, decimal? MonthlyBudget = null);

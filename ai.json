@@ -48,7 +48,9 @@
       "keyEnv": "HERRICK_AI_OPENAI_KEY",
       "metered": true,
       "model": "gpt-6.1-sol",
-      "effort": "medium"
+      "effort": "medium",
+      "price": { "input": 2, "cachedInput": 0.1, "output": 10 },
+      "monthlyBudget": null
     }
   },
   "claude": {
@@ -73,10 +75,12 @@
   "azureFoundry": {
     "model": "gpt-6.1-sol",
     "effort": "medium",
+    "price": { "input": 2, "cachedInput": 0.1, "output": 10 },
     "api": {
       "keyEnv": "HERRICK_AI_FOUNDRY_KEY",
       "endpointEnv": "HERRICK_AI_FOUNDRY_V1",
-      "metered": true
+      "metered": true,
+      "monthlyBudget": null
     }
   }
 }

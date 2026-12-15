@@ -47,7 +47,9 @@ public sealed partial class HerrickAI
                 Record(requestId, "batch-attempt", new Attempt(requestId, route.Id, status, skipped, route.Provider,
                     "batch", route.Model, route.Effort, route.Metered, RetryAt: retry));
 
-            var skip = ConfigSkip(route) ?? (CanUse?.Invoke(route) == false ? "preflight skipped" : null) ??
+            // A budget can't count a batch's cost, which is known only later, so a metered batch needs allowMetered.
+            var skip = (route.Metered && !settings.AllowMetered ? "billing disabled" : ConfigSkip(route)) ??
+                (CanUse?.Invoke(route) == false ? "preflight skipped" : null) ??
                 (batchCooldowns.TryGetValue(route.Id, out var until) && until > Now ? "batch cooldown" : null);
             if (skip != null)
             {

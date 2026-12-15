@@ -39,6 +39,8 @@
   button:hover { background: var(--wash); }
   button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
   button:disabled { cursor: default; opacity: .6; }
+  button.link { border: 0; padding: 0; background: none; color: var(--accent); font-size: inherit; }
+  button.link:hover { background: none; text-decoration: underline; }
   .banner { margin: 16px 0 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--critical); }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
   .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
@@ -113,6 +115,12 @@
 
   <h2 id="usage-title">Usage</h2>
   <div class="tiles" id="tiles"></div>
+
+  <section class="card chart-card" aria-labelledby="apps-title">
+    <h3 id="apps-title">By app</h3>
+    <p class="muted small">Each app names itself with an <code>X-Herrick-App</code> header. Requests without one are listed as unnamed.</p>
+    <div class="table-wrap" id="apps"></div>
+  </section>
 
   <section class="card chart-card" aria-labelledby="answers-title">
     <h3 id="answers-title">Answers by connection</h3>
@@ -276,10 +284,41 @@ function renderConnections(data, colors) {
         el('strong', {}, c.id),
         el('span', { class: 'muted' }, c.model + (c.metered ? ' · metered' : ''))),
       el('div', { class: 'status' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), text),
+      c.monthlyBudget != null && budget(c),
       c.limits.length
         ? el('div', { class: 'meters' }, ...c.limits.flatMap(meter))
-        : el('p', { class: 'muted small' }, 'No allowance reported yet.'));
+        : c.monthlyBudget == null && el('p', { class: 'muted small' }, 'No allowance reported yet.'));
   }));
+}
+
+// A monthly budget: what is left, and a way to count what was spent elsewhere, such as on another computer.
+function budget(c) {
+  const left = Math.max(0, c.monthlyBudget - c.spentThisMonth);
+  const share = c.monthlyBudget > 0 ? 100 * left / c.monthlyBudget : 0;
+  const level = share <= 0 ? 'critical' : share <= 20 ? 'warning' : 'accent';
+  const now = new Date(), renews = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const set = el('button', { type: 'button', class: 'link' }, 'Set what was spent');
+  set.addEventListener('click', () => setSpent(c));
+  return el('div', { class: 'meters' },
+    el('span', { class: 'name' }, 'Budget'),
+    el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': Math.round(share), 'aria-label': `Monthly budget: ${usd(left)} of ${usd(c.monthlyBudget)} left` },
+      el('span', { style: `width:${share}%` })),
+    el('span', { class: 'figure' }, `${usd(left)} left`),
+    el('span', { class: 'reset muted' }, `${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent this month, renews `
+      + `${renews.toLocaleDateString([], { month: 'short', day: 'numeric' })}. `, set));
+}
+
+async function setSpent(c) {
+  const answer = prompt(`What has ${c.id} spent this month in all, in dollars? Take it from the provider's billing, `
+    + 'so that spending on other computers counts too.', c.spentThisMonth.toFixed(2));
+  if (answer == null) return;
+  const dollars = Number(answer.replace(/[$,\s]/g, ''));
+  if (!Number.isFinite(dollars) || dollars < 0) { alert('Enter an amount in dollars, such as 12.50.'); return; }
+  const response = await fetch('/api/spending', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ connection: c.id, spentThisMonth: dollars }) });
+  if (!response.ok) alert(`It was not saved: HTTP ${response.status}`);
+  load();
 }
 
 function meter(limit) {
@@ -315,8 +354,18 @@ function renderTiles(data) {
     tile('Answered', sent ? percent(100 * answered / sent) : '–', sent ? `${count(answered)} of ${count(sent)}` : null),
     tile('Tokens', tokens(input == null && output == null ? null : (input ?? 0) + (output ?? 0)),
       `${tokens(input)} in · ${tokens(output)} out`),
-    tile('Billed', usd(sum('costUsd')), 'Reported by metered connections'),
-    tile('API-equivalent value', usd(sum('apiEquivalentUsd')), 'Covered by plans, where reported'));
+    tile('Billed', usd(sum('costUsd')), 'Charged by metered connections'),
+    tile('API-equivalent value', usd(sum('apiEquivalentUsd')), 'Covered by plans, where known'));
+}
+
+// ---- Per-app table ----
+
+function renderApps(data) {
+  $('apps').replaceChildren(data.apps.length
+    ? table(['App', 'Prompts', 'Answered', 'Tokens in', 'Tokens out', 'Billed', 'API value'],
+      data.apps.map(a => [a.app ?? 'unnamed', count(a.prompts), count(a.answered), count(a.inputTokens),
+        count(a.outputTokens), usd(a.costUsd), usd(a.apiEquivalentUsd)]))
+    : el('p', { class: 'empty muted' }, 'No requests in this period.'));
 }
 
 // ---- Answers: stacked columns per hour or day ----
@@ -524,6 +573,7 @@ function render() {
     button.setAttribute('aria-pressed', String(Number(button.dataset.days) === state.days));
   renderConnections(data, colors);
   renderTiles(data);
+  renderApps(data);
   renderAnswers(data, colors);
   renderAllowance(data, colors);
   renderBreakdown(data, colors);

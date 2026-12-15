@@ -14,19 +14,43 @@ namespace Herrick.AI;
 /// <param name="EndpointEnv">The environment variable that holds the API endpoint.</param>
 /// <param name="CliPath">The CLI to run, when it isn't the usual one on the PATH.</param>
 /// <param name="Endpoint">A local model server's URL, when it isn't the usual one.</param>
+/// <param name="Price">The model's price, for the costs the provider doesn't report.</param>
+/// <param name="MonthlyBudget">The most it may spend in a calendar month, in US dollars.</param>
 public sealed record Route(string Provider, string Mode, string Model, string? Effort = null, bool Metered = false,
-    string? KeyEnv = null, string? EndpointEnv = null, string? CliPath = null, string? Endpoint = null)
+    string? KeyEnv = null, string? EndpointEnv = null, string? CliPath = null, string? Endpoint = null,
+    Price? Price = null, decimal? MonthlyBudget = null)
 {
     /// <summary>The provider and mode, such as "openai-local". No two connections share one.</summary>
     public string Id => $"{Provider}-{Mode}";
 }
 
-/// <summary>Tokens and costs as the provider reported them. Anything not reported stays null.</summary>
+/// <summary>A model's price in US dollars per million tokens, for the costs a provider doesn't report.</summary>
+/// <param name="Input">Per million tokens read.</param>
+/// <param name="Output">Per million tokens written, thinking included.</param>
+/// <param name="CachedInput">Per million tokens read from the provider's cache. The input price when left out.</param>
+public sealed record Price(decimal Input, decimal Output, decimal? CachedInput = null)
+{
+    /// <summary>What the reported tokens cost, or null when none were reported.</summary>
+    internal decimal? Of(Usage usage)
+    {
+        if (usage.InputTokens == null && usage.OutputTokens == null) return null;
+        var cached = usage.CachedInputTokens ?? 0;
+        // Thinking reported apart from the output is billed as output.
+        var output = (usage.OutputTokens ?? 0) + (usage.ThinkingTokens ?? 0);
+        return ((usage.InputTokens ?? 0) - cached) * Input / 1_000_000m + cached * (CachedInput ?? Input) / 1_000_000m +
+            output * Output / 1_000_000m;
+    }
+}
+
+/// <summary>
+/// Tokens and costs as the provider reported them. Anything not reported stays null, except a cost that a connection's
+/// price can work out.
+/// </summary>
 /// <param name="InputTokens">Tokens read, cached ones included.</param>
 /// <param name="OutputTokens">Tokens written, thinking included where the provider counts it that way.</param>
 /// <param name="CachedInputTokens">The input tokens read from the provider's cache, which cost less.</param>
-/// <param name="ApiEquivalentUsd">What the prompt would cost at API prices. A plan reports this but doesn't charge it.</param>
-/// <param name="CostUsd">What the prompt was charged.</param>
+/// <param name="ApiEquivalentUsd">What the prompt would cost at API prices, when a plan covered it.</param>
+/// <param name="CostUsd">What the prompt was charged, when the connection bills.</param>
 /// <param name="ThinkingTokens">Tokens spent thinking, when reported apart from the output.</param>
 public sealed record Usage(long? InputTokens = null, long? OutputTokens = null, long? CachedInputTokens = null,
     decimal? ApiEquivalentUsd = null, decimal? CostUsd = null, long? ThinkingTokens = null)

@@ -20,6 +20,6 @@ jobs:
       # Includes the Windows tray app, which compiles here through EnableWindowsTargeting.
       - name: Build
         run: dotnet build Herrick.AI.slnx --configuration Debug
-      # The sample stands in for each signed-in CLI, so no provider is called.
-      - name: Offline checks
-        run: dotnet run --project Herrick.AI.Sample --no-build -- --test
+      # The tests stand in for each provider and signed-in CLI, so none is called.
+      - name: Test
+        run: dotnet test --project Herrick.AI.Tests --no-build

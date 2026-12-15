@@ -2,4 +2,5 @@
     <Project Path="Herrick.AI/Herrick.AI.csproj" />
     <Project Path="Herrick.AI.Sample/Herrick.AI.Sample.csproj" />
     <Project Path="Herrick.AI.Desktop/Herrick.AI.Desktop.csproj" />
+    <Project Path="Herrick.AI.Tests/Herrick.AI.Tests.csproj" />
 </Solution>

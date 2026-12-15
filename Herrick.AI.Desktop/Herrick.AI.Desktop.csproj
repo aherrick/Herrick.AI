@@ -9,6 +9,14 @@
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
+  <!-- dotnet publish -r win-x64 or -r win-arm64 makes one exe with .NET inside, like the ones on the Releases page. -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
@@ -16,8 +24,8 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Dashboard/index.html" LogicalName="dashboard.html" />
+    <!-- Written to the data folder on first run, as the starting ai.json, so the exe needs no files beside it. -->
+    <EmbeddedResource Include="../ai.json" LogicalName="ai.json" />
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
-    <!-- Copied to the data folder on first run, as the starting ai.json. -->
-    <None Include="../ai.json" Link="ai.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -8,7 +8,7 @@
 
   <!-- The NuGet package. dotnet pack also makes a symbols package, and Source Link points debuggers at GitHub. -->
   <PropertyGroup>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>Andrew Herrick</Authors>
     <Description>One client for the AI plans and keys you already have: Claude, ChatGPT and Codex, Gemini, Grok, Azure AI Foundry, Ollama and Foundry Local, through their command lines and APIs. It uses your plans first, moves on when one runs out or fails, and spends money only if you allow it.</Description>
     <PackageTags>ai;llm;claude;openai;codex;gemini;grok;ollama;foundry;failover;quota</PackageTags>
