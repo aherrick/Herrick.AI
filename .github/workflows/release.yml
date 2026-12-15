@@ -52,9 +52,10 @@ jobs:
         with:
           user: aherrick
 
-      # Skips a version nuget.org has already, so a run that failed after this step can be re-run.
+      # Skips a version nuget.org has already, so a run that failed after this step can be re-run. The package is named
+      # in full: on Windows, dotnet nuget push finds nothing for nuget/*.nupkg.
       - name: Publish to nuget.org
-        run: dotnet nuget push nuget/*.nupkg --api-key ${{ steps.nuget.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+        run: dotnet nuget push "nuget/Herrick.AI.$env:VERSION.nupkg" --api-key ${{ steps.nuget.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
 
       - name: Publish the release
         env:
