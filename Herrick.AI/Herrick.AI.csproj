@@ -24,9 +24,14 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
   </PropertyGroup>
 
+  <!-- Apps that use the package get these when they run, but don't compile against them, so names in them, such as
+       JsonSchema.Net's Json namespace, can't clash with the app's own. -->
   <ItemGroup>
-    <PackageReference Include="ClaudeCode.Cli" Version="0.3.0" />
-    <PackageReference Include="JsonSchema.Net" Version="7.3.4" />
+    <PackageReference Include="ClaudeCode.Cli" Version="0.3.0" PrivateAssets="compile" />
+    <PackageReference Include="JsonSchema.Net" Version="7.3.4" PrivateAssets="compile" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Include="../ai.json" Pack="true" PackagePath="examples/" />
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <None Include="../assets/icon.png" Pack="true" PackagePath="/" Visible="false" />
