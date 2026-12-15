@@ -54,10 +54,12 @@ sealed class Updates : BackgroundService
         if (Ready != null) Manager()?.WaitExitThenApplyUpdates(Ready, silent: true, restart: true);
     }
 
-    // Made when first needed. Null when Velopack can't place the app, as when it runs from a build.
+    // Made when first needed. Null when Velopack can't place the app, as when it runs from a build. It reads only the
+    // newest release, through GitHub's latest-release link: Velopack's GitHub source reads each of the 10 newest
+    // releases, one after another, at about 3 seconds apiece.
     UpdateManager? Manager()
     {
-        try { return manager ??= new UpdateManager(new GithubSource(Repository, null, false)); }
+        try { return manager ??= new UpdateManager(new SimpleWebSource(Repository + "/releases/latest/download/")); }
         catch (Exception) { return null; }
     }
 
