@@ -101,21 +101,16 @@ sealed class Tray : ApplicationContext
         }
     }
 
-    // The Windows dialog that offers a new version. True to download and install it.
-    static bool AskToUpdate(string available, string? running)
-    {
-        var download = new TaskDialogButton("Download and install");
-        var page = new TaskDialogPage
+    // The Windows dialog that offers a new version: Yes downloads and installs it.
+    static bool AskToUpdate(string available, string? running) =>
+        TaskDialog.ShowDialog(new TaskDialogPage
         {
             Caption = "Herrick.AI",
             Heading = $"Herrick.AI {available} is available",
-            Text = $"You have {running}. Herrick.AI closes and starts again to finish the update.",
+            Text = $"You have {running}. Download and install it now? Herrick.AI restarts to finish.",
             Icon = TaskDialogIcon.Information,
-            Buttons = { download, TaskDialogButton.Cancel },
-            DefaultButton = download,
-        };
-        return TaskDialog.ShowDialog(page) == download;
-    }
+            Buttons = { TaskDialogButton.Yes, TaskDialogButton.Cancel },
+        }) == TaskDialogButton.Yes;
 
     void Toggle(ToolStripMenuItem startup)
     {
