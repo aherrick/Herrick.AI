@@ -6,7 +6,8 @@ using Microsoft.Win32;
 namespace Herrick.AI.Desktop;
 
 /// <summary>
-/// The tray icon. Click it for the dashboard; right-click to edit settings, start with Windows, update or exit.
+/// The tray icon. Click it for the dashboard; right-click for the version, to edit settings, start with Windows, update
+/// or exit.
 /// </summary>
 sealed class Tray : ApplicationContext
 {
@@ -18,6 +19,10 @@ sealed class Tray : ApplicationContext
         // Creating the first control installs the UI thread's context. News from the services is posted to it.
         var ui = SynchronizationContext.Current!;
         icon = new NotifyIcon { Icon = AppIcon(), Text = "Herrick.AI", ContextMenuStrip = menu, Visible = true };
+        // The version running, which opens the project on GitHub. A copy run from a build has none.
+        menu.Items.Add(updates.Version is { } running ? $"Herrick.AI v{running}" : "Herrick.AI (build)", null,
+            (_, _) => Shell.Open(Updates.Repository));
+        menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open dashboard", null, (_, _) => Shell.Open(options.Url));
         // ai.json applies as soon as it's saved. The balloon says so, or what's wrong: then the last good settings stay.
         menu.Items.Add("Edit settings", null, (_, _) => Shell.Open(gateway.SettingsPath));

@@ -258,7 +258,7 @@ Or run it from the source, which doesn't update itself:
 dotnet run --project Herrick.AI.Desktop
 ```
 
-Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status, plan windows and monthly budget, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved. Right-click the icon to edit settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
+Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status, plan windows and monthly budget, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved. Right-click the icon for the version, which opens this page, or to edit settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
 
 From a .NET app, send prompts through the Desktop with `HerrickDesktop`, which is in the same package:
 

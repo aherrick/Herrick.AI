@@ -11,6 +11,9 @@ namespace Herrick.AI.Desktop.Services;
 /// </summary>
 sealed class Updates : BackgroundService
 {
+    /// <summary>The project on GitHub, where the releases are.</summary>
+    public const string Repository = "https://github.com/aherrick/Herrick.AI";
+
     readonly SemaphoreSlim gate = new(1, 1);
     UpdateManager? manager;
 
@@ -53,7 +56,7 @@ sealed class Updates : BackgroundService
     // Made when first needed. Null when Velopack can't place the app, as when it runs from a build.
     UpdateManager? Manager()
     {
-        try { return manager ??= new UpdateManager(new GithubSource("https://github.com/aherrick/Herrick.AI", null, false)); }
+        try { return manager ??= new UpdateManager(new GithubSource(Repository, null, false)); }
         catch (Exception) { return null; }
     }
 
