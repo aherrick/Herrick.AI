@@ -37,8 +37,8 @@ sealed class Tray : ApplicationContext
         startup.Click += (_, _) => Toggle(startup);
         menu.Items.Add(startup);
         menu.Items.Add(new ToolStripSeparator());
-        // Looks for a new version, downloads it, installs it and restarts. Once the timed check has downloaded one, it
-        // says so, and installs it at once.
+        // Looks for a new version and asks before it downloads it, installs it and restarts. Once the timed check has
+        // downloaded one, it says so, and installs it at once.
         var update = new ToolStripMenuItem(UpdateText(updates));
         update.Click += async (_, _) => await UpdateAsync(update, updates, ui);
         menu.Items.Add(update);
@@ -57,7 +57,9 @@ sealed class Tray : ApplicationContext
     static string UpdateText(Updates updates) =>
         updates.Ready is { } version ? $"Restart to update to {version.Version}" : "Check for updates";
 
-    // The whole update: look for a new version, download it, then exit for the installer, which starts the new one.
+    // A version the timed check downloaded installs at once, as the menu says. Otherwise this looks: a new version is
+    // offered in a dialog, and a notification says when this one is up to date. Installing exits for the installer,
+    // which starts the new version.
     async Task UpdateAsync(ToolStripMenuItem update, Updates updates, SynchronizationContext ui)
     {
         if (!updates.IsInstalled)
@@ -67,26 +69,52 @@ sealed class Tray : ApplicationContext
             return;
         }
         update.Enabled = false;
-        update.Text = "Checking for updates…";
         try
         {
-            var version = await updates.DownloadAsync(percent => ui.Post(_ => update.Text = $"Downloading… {percent}%", null),
-                CancellationToken.None);
-            if (version != null)
+            if (updates.Ready == null)
             {
-                update.Text = $"Updating to {version.Version}…";
-                updates.InstallAndRestart();
-                ExitThread();
-                return;
+                update.Text = "Checking for updates…";
+                if (await updates.CheckAsync() is not { } found)
+                {
+                    icon.ShowBalloonTip(5000, "Herrick.AI", $"Herrick.AI {updates.Version} is up to date.", ToolTipIcon.Info);
+                    return;
+                }
+                var version = found.TargetFullRelease.Version;
+                if (!AskToUpdate(version.ToString(), updates.Version)) return;
+                icon.ShowBalloonTip(5000, "Herrick.AI", $"Downloading {version}. Herrick.AI restarts when it's done.",
+                    ToolTipIcon.Info);
+                await updates.DownloadAsync(found, percent => ui.Post(_ => update.Text = $"Downloading… {percent}%", null),
+                    CancellationToken.None);
             }
-            icon.ShowBalloonTip(5000, "Herrick.AI", $"Herrick.AI {updates.Version} is the newest version.", ToolTipIcon.Info);
+            update.Text = $"Updating to {updates.Ready!.Version}…";
+            updates.InstallAndRestart();
+            ExitThread();
         }
         catch (Exception e)
         {
             icon.ShowBalloonTip(5000, "Herrick.AI", "Herrick.AI could not update: " + e.Message, ToolTipIcon.Warning);
         }
-        update.Text = UpdateText(updates);
-        update.Enabled = true;
+        finally
+        {
+            update.Text = UpdateText(updates);
+            update.Enabled = true;
+        }
+    }
+
+    // The Windows dialog that offers a new version. True to download and install it.
+    static bool AskToUpdate(string available, string? running)
+    {
+        var download = new TaskDialogButton("Download and install");
+        var page = new TaskDialogPage
+        {
+            Caption = "Herrick.AI",
+            Heading = $"Herrick.AI {available} is available",
+            Text = $"You have {running}. Herrick.AI closes and starts again to finish the update.",
+            Icon = TaskDialogIcon.Information,
+            Buttons = { download, TaskDialogButton.Cancel },
+            DefaultButton = download,
+        };
+        return TaskDialog.ShowDialog(page) == download;
     }
 
     void Toggle(ToolStripMenuItem startup)

@@ -250,7 +250,7 @@ Batch logs track job IDs, request IDs, statuses and reported usage. Remote proce
 
 Download `Herrick.AI.Desktop-win-x64-Setup.exe` from the [latest release](https://github.com/aherrick/Herrick.AI/releases/latest), or `Herrick.AI.Desktop-win-arm64-Setup.exe` for an Arm PC, and run it. It installs for you alone, with .NET inside and no administrator, adds Herrick.AI to the Start menu and starts it. The installer isn't signed, so Windows may warn about it: choose **More info**, then **Run anyway**.
 
-It keeps itself up to date: it looks for a new release when it starts and every 6 hours, downloads it, and installs it the next time it starts. To update now, right-click the tray icon and choose **Check for updates**: it downloads the newest version, installs it and restarts. Once a version is downloaded, that item says **Restart to update** instead. Uninstall it from Windows Settings, under **Apps**. Your settings and history stay in the data folder.
+It keeps itself up to date: it looks for a new release when it starts and every 6 hours, downloads it, and installs it the next time it starts. To update now, right-click the tray icon and choose **Check for updates**. When there's a new version, it asks first, then downloads it, installs it and restarts. Otherwise a notification says you're up to date. Once a version is downloaded, that item says **Restart to update** instead. Uninstall it from Windows Settings, under **Apps**. Your settings and history stay in the data folder.
 
 Or run it from the source, which doesn't update itself:
 

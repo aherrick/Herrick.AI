@@ -6,8 +6,8 @@ namespace Herrick.AI.Desktop.Services;
 
 /// <summary>
 /// Keeps an installed copy up to date from the GitHub releases. It looks for a new version when the app starts and every
-/// 6 hours, and downloads it, to install the next time the app starts. Check for updates, in the tray menu, does it all
-/// at once: look, download, install and restart. A copy run from a build isn't installed, so it never updates.
+/// 6 hours, and downloads it, to install the next time the app starts. Check for updates, in the tray menu, looks at
+/// once and asks before it downloads, installs and restarts. A copy run from a build isn't installed, so it never updates.
 /// </summary>
 sealed class Updates : BackgroundService
 {
@@ -26,19 +26,20 @@ sealed class Updates : BackgroundService
     /// <summary>The version running, such as 2.0.2, when installed.</summary>
     public string? Version => IsInstalled ? Manager()!.CurrentVersion?.ToString() : null;
 
+    /// <summary>Looks for a newer version, without downloading it. Null when this is the newest.</summary>
+    public Task<UpdateInfo?> CheckAsync() => Installed().CheckForUpdatesAsync();
+
     /// <summary>
-    /// Looks for a newer version and downloads it, reporting the percent done, or returns the one already waiting.
-    /// Null when this is the newest. One check runs at a time.
+    /// Downloads a version <see cref="CheckAsync"/> found, reporting the percent done, for
+    /// <see cref="InstallAndRestart"/>. One download runs at a time, and a version already downloaded isn't again.
     /// </summary>
-    public async Task<VelopackAsset?> DownloadAsync(Action<int>? progress, CancellationToken ct)
+    public async Task<VelopackAsset> DownloadAsync(UpdateInfo update, Action<int>? progress, CancellationToken ct)
     {
         await gate.WaitAsync(ct);
         try
         {
             if (Ready != null) return Ready;
-            var updates = Manager() ?? throw new InvalidOperationException("Only an installed copy can update.");
-            if (await updates.CheckForUpdatesAsync() is not { } update) return null;
-            await updates.DownloadUpdatesAsync(update, progress, ct);
+            await Installed().DownloadUpdatesAsync(update, progress, ct);
             return Ready = update.TargetFullRelease;
         }
         finally { gate.Release(); }
@@ -60,6 +61,10 @@ sealed class Updates : BackgroundService
         catch (Exception) { return null; }
     }
 
+    // The manager of an installed copy: one run from a build can't update.
+    UpdateManager Installed() => Manager() is { IsInstalled: true } installed ? installed :
+        throw new InvalidOperationException("Only an installed copy can update.");
+
     protected override async Task ExecuteAsync(CancellationToken stopping)
     {
         if (!IsInstalled) return;
@@ -68,8 +73,9 @@ sealed class Updates : BackgroundService
         {
             try
             {
-                if (await DownloadAsync(null, stopping) != null)
+                if (await CheckAsync() is { } update)
                 {
+                    await DownloadAsync(update, null, stopping);
                     Downloaded?.Invoke();
                     return;
                 }
