@@ -1,28 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
     <!-- Lets the Linux CI build compile this Windows-only app. -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <ApplicationIcon>../assets/icon.ico</ApplicationIcon>
   </PropertyGroup>
-  <!-- dotnet publish -r win-x64 or -r win-arm64 makes one exe with .NET inside, like the ones on the Releases page. -->
+  <!-- dotnet publish -r win-x64 or -r win-arm64 puts the app with .NET inside in one folder, which Velopack packs. -->
   <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
     <SelfContained>true</SelfContained>
-    <PublishSingleFile>true</PublishSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <DebugType>embedded</DebugType>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <!-- Installs and updates the app. Always the newest version, previews included, as vpk is in release.yml. -->
+    <PackageReference Include="Velopack" Version="*-*" />
     <ProjectReference Include="../Herrick.AI/Herrick.AI.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../assets/icon.ico" LogicalName="icon.ico" />
     <EmbeddedResource Include="Dashboard/index.html" LogicalName="dashboard.html" />
     <!-- Written to the data folder on first run, as the starting ai.json, so the exe needs no files beside it. -->
     <EmbeddedResource Include="../ai.json" LogicalName="ai.json" />

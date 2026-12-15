@@ -10,7 +10,7 @@ namespace Herrick.AI;
 internal sealed class Connection(Provider provider)
 {
     sealed record Reading(IReadOnlyList<Limit> Limits, DateTimeOffset CheckedAt, DateTimeOffset? ExhaustedUntil,
-        bool Overage);
+        bool Overage, DateTimeOffset? ReservedUntil);
 
     readonly Lock sync = new();
     Reading? reading;
@@ -26,12 +26,16 @@ internal sealed class Connection(Provider provider)
 
     /// <summary>
     /// Records what the provider reported. Exhausted limits close the connection until the latest of their resets,
-    /// or <paramref name="fallback"/> when one has no reset, unless paid <paramref name="overage"/> is allowed.
+    /// or <paramref name="fallback"/> when one has no reset, unless paid <paramref name="overage"/> is allowed. A plan
+    /// window down to the route's reserve closes it the same way, overage or not.
     /// </summary>
     public void Remember(IReadOnlyList<Limit> limits, bool overage, DateTimeOffset now, DateTimeOffset fallback)
     {
-        var resets = limits.Where(l => l.Exhausted).Select(l => l.ResetsAt > now ? l.ResetsAt.Value : fallback).ToArray();
-        reading = new(limits, now, resets.Length > 0 ? resets.Max() : null, overage);
+        DateTimeOffset? Until(IEnumerable<Limit> closing) =>
+            closing.Select(l => l.ResetsAt > now ? l.ResetsAt.Value : fallback).Cast<DateTimeOffset?>().Max();
+        var reserve = Route.ReservePercent;
+        reading = new(limits, now, Until(limits.Where(l => l.Exhausted)), overage,
+            reserve > 0 ? Until(limits.Where(l => l.Unit == LimitUnit.Percent && l.Remaining <= reserve)) : null);
     }
 
     /// <summary>The plan is used up, but paid overage keeps it answering, so a prompt sent now is billed.</summary>
@@ -46,12 +50,16 @@ internal sealed class Connection(Provider provider)
     /// <summary>Why this connection must wait and until when, or null when it may be tried.</summary>
     public (string Reason, DateTimeOffset Until)? Wait(DateTimeOffset now)
     {
-        var exhausted = reading is { Overage: false } open ? open.ExhaustedUntil : null;
+        var last = reading;
+        var exhausted = last is { Overage: false } ? last.ExhaustedUntil : null;
         lock (sync)
         {
-            // Report whichever ends later; on a tie, the failure that caused the cooldown.
-            if (exhausted > now && exhausted > cooldownUntil) return ("allowance exhausted", exhausted.Value);
-            return cooldownUntil > now ? (cooldownReason, cooldownUntil) : null;
+            // Report whichever ends last. On a tie: the failure that caused the cooldown, then the allowance.
+            (string Reason, DateTimeOffset Until)? wait = cooldownUntil > now ? (cooldownReason, cooldownUntil) : null;
+            if (exhausted > now && !(wait?.Until >= exhausted)) wait = ("allowance exhausted", exhausted.Value);
+            if (last?.ReservedUntil is { } reserved && reserved > now && !(wait?.Until >= reserved))
+                wait = ("reserve reached", reserved);
+            return wait;
         }
     }
 

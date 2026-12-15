@@ -1,66 +1,62 @@
 name: Release
 
-# Builds the tray app as one exe for each kind of Windows PC, with .NET inside, and attaches both to a GitHub release for the
-# <Version> in Herrick.AI.csproj: the version publish.yml puts on nuget.org. A version that has a release already is skipped, so
-# raise <Version> to release both. Each exe keeps its name from one release to the next, so Start with Windows still finds it
-# after you replace it with a newer one.
-on:
-  push:
-    branches: [main]
-    paths:
-      - 'Herrick.AI/**'
-      - 'Herrick.AI.Desktop/**'
-      - 'ai.json'
-      - '.github/workflows/release.yml'
-  workflow_dispatch:
+# Run it by hand: Actions > Release > Run workflow. Each run is a new version, 2.0.<run number>: the package goes to
+# nuget.org, and the Desktop's installers to a GitHub release, where installed copies find their updates. nuget.org
+# trusts this file by name (Trusted Publishing), so no API key is stored anywhere.
+on: workflow_dispatch
 
 permissions:
-  contents: read
+  contents: write # to create the release
+  id-token: write # for nuget.org's Trusted Publishing
 
-# A second run for the same version waits for the first, then finds its release and skips.
-concurrency: release
+env:
+  VERSION: 2.0.${{ github.run_number }} # the package's and the Desktop's. Change 2.0 by hand for a bigger release.
 
 jobs:
   release:
-    # Windows, so the version is written into each exe.
     runs-on: windows-latest
-    permissions:
-      contents: write # to create the release and its tag
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
-      # The steps after this one run only for a version without a release.
-      - name: Version
-        run: |
-          $version = dotnet msbuild Herrick.AI/Herrick.AI.csproj -getProperty:Version | Select-Object -Last 1
-          $new = (gh release list --limit 1000 --json tagName --jq '.[].tagName') -notcontains "v$version"
-          if (-not $new) { "v$version has a release already. Raise <Version> in Herrick.AI.csproj to release a new one." }
-          "VERSION=$version" >> $env:GITHUB_ENV
-          "NEW=$new" >> $env:GITHUB_ENV
-      - name: Build
-        if: env.NEW == 'true'
-        run: dotnet build Herrick.AI.slnx --configuration Release
-      # The tests stand in for each provider and signed-in CLI, so none is called.
+          dotnet-version: 11.0.x
+
       - name: Test
-        if: env.NEW == 'true'
-        run: dotnet test --project Herrick.AI.Tests --configuration Release --no-build
-      # Published for a runtime, the project makes one self-contained exe.
-      - name: Publish
-        if: env.NEW == 'true'
+        run: dotnet test --project Herrick.AI.Tests --configuration Release
+
+      - name: Pack the NuGet package
+        run: dotnet pack Herrick.AI --configuration Release -p:Version=$env:VERSION --output nuget
+
+      # The newest vpk, previews included. Herrick.AI.Desktop.csproj takes the newest Velopack the same way, so they match.
+      - name: Install vpk
+        run: dotnet tool install --global vpk --prerelease
+
+      # vpk reads its fixed settings from these VPK_ variables, so the command only names what changes.
+      - name: Pack the Desktop
+        env:
+          VPK_PACK_ID: Herrick.AI.Desktop
+          VPK_PACK_TITLE: Herrick.AI
+          VPK_PACK_AUTHORS: Andrew Herrick
+          VPK_ICON: assets/icon.ico
+          VPK_NO_PORTABLE: true
+          VPK_OUTPUT_DIR: releases
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true # stop at the first command that fails
           foreach ($runtime in 'win-x64', 'win-arm64') {
-            dotnet publish Herrick.AI.Desktop --configuration Release --runtime $runtime --output "publish/$runtime" "-p:Version=$env:VERSION"
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            Copy-Item "publish/$runtime/Herrick.AI.Desktop.exe" "Herrick.AI.Desktop-$runtime.exe"
+            dotnet publish Herrick.AI.Desktop --configuration Release --runtime $runtime -p:Version=$env:VERSION --output publish/$runtime
+            vpk pack --packVersion $env:VERSION --packDir publish/$runtime --runtime $runtime --channel $runtime
           }
-      - name: Release
-        if: env.NEW == 'true'
-        run: >
-          gh release create "v$env:VERSION" Herrick.AI.Desktop-win-x64.exe Herrick.AI.Desktop-win-arm64.exe
-          --target $env:GITHUB_SHA --generate-notes
-          --notes "Herrick.AI.Desktop-win-x64.exe runs on most PCs, and Herrick.AI.Desktop-win-arm64.exe on Arm PCs. Each is one file
-          with .NET inside. The SDK is [Herrick.AI $env:VERSION on nuget.org](https://www.nuget.org/packages/Herrick.AI/$env:VERSION)."
+
+      - uses: NuGet/login@v1
+        id: nuget
+        with:
+          user: aherrick
+
+      # Skips a version nuget.org has already, so a run that failed after this step can be re-run.
+      - name: Publish to nuget.org
+        run: dotnet nuget push nuget/*.nupkg --api-key ${{ steps.nuget.outputs.NUGET_API_KEY }} --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create v$env:VERSION (Get-ChildItem releases).FullName --target $env:GITHUB_SHA --generate-notes

@@ -1,7 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 using System.Text.Json;
 using Herrick.AI.Desktop.Services;
 using Microsoft.Win32;
@@ -9,20 +7,19 @@ using Microsoft.Win32;
 namespace Herrick.AI.Desktop;
 
 /// <summary>
-/// The tray icon. Click it for the dashboard; right-click to check allowances, edit settings, start with Windows or exit.
+/// The tray icon. Click it for the dashboard; right-click to edit settings, start with Windows, update or exit.
 /// </summary>
 sealed class Tray : ApplicationContext
 {
     readonly NotifyIcon icon;
 
-    public Tray(DesktopOptions options, Gateway gateway, Poller poller)
+    public Tray(DesktopOptions options, Gateway gateway, Poller poller, Updates updates)
     {
         var menu = new ContextMenuStrip();
-        // Creating the first control installs the UI thread's context. Updates from the poller are posted to it.
+        // Creating the first control installs the UI thread's context. News from the services is posted to it.
         var ui = SynchronizationContext.Current!;
-        icon = new NotifyIcon { Icon = Glyph(), Text = "Herrick.AI", ContextMenuStrip = menu, Visible = true };
+        icon = new NotifyIcon { Icon = AppIcon(), Text = "Herrick.AI", ContextMenuStrip = menu, Visible = true };
         menu.Items.Add("Open dashboard", null, (_, _) => Shell.Open(options.Url));
-        menu.Items.Add("Check allowances now", null, async (_, _) => await poller.CheckAsync(CancellationToken.None));
         menu.Items.Add("Edit settings", null, (_, _) => Shell.Open(gateway.SettingsPath));
         menu.Items.Add("Reload settings", null, (_, _) => Reload(gateway, poller));
         menu.Items.Add("Open data folder", null, (_, _) => Shell.Open(options.Folder));
@@ -31,9 +28,56 @@ sealed class Tray : ApplicationContext
         startup.Click += (_, _) => Toggle(startup);
         menu.Items.Add(startup);
         menu.Items.Add(new ToolStripSeparator());
+        // Looks for a new version, downloads it, installs it and restarts. Once the timed check has downloaded one, it
+        // says so, and installs it at once.
+        var update = new ToolStripMenuItem(UpdateText(updates));
+        update.Click += async (_, _) => await UpdateAsync(update, updates, ui);
+        menu.Items.Add(update);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Shell.Open(options.Url); };
         poller.Checked += () => ui.Post(_ => icon.Text = Summary(poller), null);
+        updates.Downloaded += () => ui.Post(_ =>
+        {
+            if (updates.Ready is not { } version || !update.Enabled) return;
+            update.Text = UpdateText(updates);
+            icon.ShowBalloonTip(5000, "Herrick.AI", $"Version {version.Version} is ready. It installs the next time " +
+                "Herrick.AI starts, or choose Restart to update.", ToolTipIcon.Info);
+        }, null);
+    }
+
+    static string UpdateText(Updates updates) =>
+        updates.Ready is { } version ? $"Restart to update to {version.Version}" : "Check for updates";
+
+    // The whole update: look for a new version, download it, then exit for the installer, which starts the new one.
+    async Task UpdateAsync(ToolStripMenuItem update, Updates updates, SynchronizationContext ui)
+    {
+        if (!updates.IsInstalled)
+        {
+            icon.ShowBalloonTip(5000, "Herrick.AI", "Only an installed copy updates itself. This one runs from a build.",
+                ToolTipIcon.Info);
+            return;
+        }
+        update.Enabled = false;
+        update.Text = "Checking for updates…";
+        try
+        {
+            var version = await updates.DownloadAsync(percent => ui.Post(_ => update.Text = $"Downloading… {percent}%", null),
+                CancellationToken.None);
+            if (version != null)
+            {
+                update.Text = $"Updating to {version.Version}…";
+                updates.InstallAndRestart();
+                ExitThread();
+                return;
+            }
+            icon.ShowBalloonTip(5000, "Herrick.AI", $"Herrick.AI {updates.Version} is the newest version.", ToolTipIcon.Info);
+        }
+        catch (Exception e)
+        {
+            icon.ShowBalloonTip(5000, "Herrick.AI", "Herrick.AI could not update: " + e.Message, ToolTipIcon.Warning);
+        }
+        update.Text = UpdateText(updates);
+        update.Enabled = true;
     }
 
     void Reload(Gateway gateway, Poller poller)
@@ -74,21 +118,11 @@ sealed class Tray : ApplicationContext
         base.ExitThreadCore();
     }
 
-    // Drawn at startup, so the app ships no image files.
-    static Icon Glyph()
+    // The exe's own icon, at the size the taskbar shows icons, which grows with the display's scale.
+    static Icon AppIcon()
     {
-        using var bitmap = new Bitmap(32, 32);
-        using (var graphics = Graphics.FromImage(bitmap))
-        {
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            using var fill = new SolidBrush(Color.FromArgb(0x25, 0x7d, 0xe0));
-            graphics.FillEllipse(fill, 1, 1, 30, 30);
-            using var font = new Font("Segoe UI", 13, FontStyle.Bold, GraphicsUnit.Pixel);
-            using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            graphics.DrawString("AI", font, Brushes.White, new RectangleF(0, 1, 32, 32), center);
-        }
-        return Icon.FromHandle(bitmap.GetHicon());
+        using var stream = typeof(Tray).Assembly.GetManifestResourceStream("icon.ico")!;
+        return new Icon(stream, SystemInformation.SmallIconSize);
     }
 }
 

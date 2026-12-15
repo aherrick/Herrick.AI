@@ -115,9 +115,9 @@ public class JsonTests : OfflineTest
         {
             "gemini" => new Settings { Gemini = Api() },
             "claude" => new Settings { Claude = Api() },
-            "azureFoundry" => new Settings { AzureFoundry = Api(endpoint: Url) },
-            "ollama" => new Settings { Ollama = new("local-model", Local: new()) },
-            _ => new Settings { FoundryLocal = new("local-model", Local: new(Endpoint: "http://127.0.0.1:54321")) }
+            "azureFoundry" => new Settings { AzureFoundry = Api(endpoint: Var(Url)) },
+            "ollama" => new Settings { Ollama = new("local-model") },
+            _ => new Settings { FoundryLocal = new("local-model", Endpoint: "http://127.0.0.1:54321") }
         };
         var typed = await new HerrickAI(settings, http).QueryAsync<House>("Describe a house.");
         Assert.True(typed.Data.Color == "blue", name + " receives the generated type schema");

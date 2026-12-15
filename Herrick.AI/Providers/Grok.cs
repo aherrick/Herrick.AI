@@ -11,7 +11,7 @@ internal sealed class GrokApi(Route route) : ResponsesApi(route, "https://api.x.
 /// </summary>
 internal sealed class GrokCli(Route route) : Provider(route), IQuotaCheck
 {
-    string Exe => Route.CliPath ?? "grok";
+    string Exe => CliPath ?? "grok";
     string[] EffortArgs => Effort == null ? [] : ["--effort", Effort];
 
     public override async Task<Reply> SendAsync(Call call, CancellationToken ct)

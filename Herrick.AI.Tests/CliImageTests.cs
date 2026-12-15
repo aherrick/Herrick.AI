@@ -66,7 +66,7 @@ public class CliImageTests : OfflineTest
         {
             Environment.SetEnvironmentVariable(AcpTest, scenario);
             using var http = new HttpClient(new Stub((_, _) => Ok("""{"done":true,"message":{"content":"fallback"}}""")));
-            var result = await new HerrickAI(new() { Gemini = Cli(), Ollama = new("local-model", Local: new()) }, http)
+            var result = await new HerrickAI(new() { Gemini = Cli(), Ollama = new("local-model") }, http)
                 .QueryAsync("Look at these images.", images);
             Assert.True(result.Provider == "ollama" && result.Attempts.Count == 2 && result.Attempts[0].Status == status,
                 "Unavailable or incomplete CLI image responses fall back");

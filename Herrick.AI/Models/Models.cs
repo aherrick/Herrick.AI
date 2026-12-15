@@ -4,24 +4,29 @@ using System.Text.RegularExpressions;
 
 namespace Herrick.AI;
 
-/// <summary>One configured connection: a provider reached through its API, or on this machine.</summary>
-/// <param name="Provider">The provider's name in the settings, such as "claude" or "openai".</param>
-/// <param name="Mode">"api" for a cloud API, or "local" for a CLI or a model server on this machine.</param>
+/// <summary>One configured connection: a provider's CLI or API, or a model server on this machine.</summary>
+/// <param name="Provider">The provider's name in the settings, such as "claude" or "ollama".</param>
+/// <param name="Mode">"cli" for a CLI signed in to your plan, "api" for a cloud API, or "local" for a model server on this machine.</param>
 /// <param name="Model">The model it asks for.</param>
 /// <param name="Effort">The reasoning level it asks for, or null for the provider's default.</param>
-/// <param name="Metered">True when each prompt costs money, so it runs only with allowMetered.</param>
-/// <param name="KeyEnv">The environment variable that holds the API key.</param>
-/// <param name="EndpointEnv">The environment variable that holds the API endpoint.</param>
-/// <param name="CliPath">The CLI to run, when it isn't the usual one on the PATH.</param>
-/// <param name="Endpoint">A local model server's URL, when it isn't the usual one.</param>
+/// <param name="AllowPayAsYouGo">True when it may spend money: an API, or a plan's paid overage once the plan runs out.</param>
+/// <param name="CliPath">The CLI to run, when it isn't the usual one on the PATH. It may hold ${NAME}.</param>
+/// <param name="Endpoint">The API's or the model server's URL, when it isn't the usual one. It may hold ${NAME}.</param>
 /// <param name="Price">The model's price, for the costs the provider doesn't report.</param>
 /// <param name="MonthlyBudget">The most it may spend in a calendar month, in US dollars.</param>
-public sealed record Route(string Provider, string Mode, string Model, string? Effort = null, bool Metered = false,
-    string? KeyEnv = null, string? EndpointEnv = null, string? CliPath = null, string? Endpoint = null,
-    Price? Price = null, decimal? MonthlyBudget = null)
+/// <param name="ReservePercent">How much of each plan window is kept for you: the CLI stops when only this much is left.</param>
+public sealed record Route(string Provider, string Mode, string Model, string? Effort = null,
+    bool AllowPayAsYouGo = false, string? CliPath = null, string? Endpoint = null, Price? Price = null,
+    decimal? MonthlyBudget = null, int ReservePercent = 0)
 {
-    /// <summary>The provider and mode, such as "openai-local". No two connections share one.</summary>
-    public string Id => $"{Provider}-{Mode}";
+    /// <summary>The provider and mode, such as "claude-cli", or just the provider for a local model, such as "ollama".</summary>
+    public string Id => Mode == "local" ? Provider : $"{Provider}-{Mode}";
+
+    /// <summary>True for an API, where any prompt may be charged. A plan is pay-as-you-go only on paid overage.</summary>
+    public bool PayAsYouGo => Mode == "api";
+
+    /// <summary>The API key, or the ${NAME} that holds it. Never shown or logged.</summary>
+    internal string? Key { get; init; }
 }
 
 /// <summary>A model's price in US dollars per million tokens, for the costs a provider doesn't report.</summary>
@@ -103,8 +108,9 @@ public sealed record Limit(string Name, double Remaining, LimitUnit Unit, DateTi
 /// <param name="RetryAt">When a cooldown or an exhausted allowance ends.</param>
 /// <param name="Limits">The allowances last reported. Empty when the connection has reported none.</param>
 /// <param name="CheckedAt">When those allowances were reported.</param>
+/// <param name="SpentThisMonth">What a connection with a monthly budget has spent this month, when that is tracked.</param>
 public sealed record Availability(Route Route, string Status, DateTimeOffset? RetryAt,
-    IReadOnlyList<Limit> Limits, DateTimeOffset? CheckedAt)
+    IReadOnlyList<Limit> Limits, DateTimeOffset? CheckedAt, decimal? SpentThisMonth = null)
 {
     /// <summary>True when the connection would be tried now.</summary>
     public bool IsAvailable => Status == "available";
@@ -112,21 +118,21 @@ public sealed record Availability(Route Route, string Status, DateTimeOffset? Re
 
 /// <summary>One step in answering a prompt: a connection that was skipped, failed or answered.</summary>
 /// <param name="RequestId">The same for every attempt at one prompt.</param>
-/// <param name="Id">The connection, such as "openai-local".</param>
+/// <param name="Id">The connection, such as "claude-cli".</param>
 /// <param name="Status">"ok", or the reason for the skip or failure.</param>
 /// <param name="Skipped">True when nothing was sent, as when an allowance is used up.</param>
-/// <param name="Provider">The connection's provider, such as "openai".</param>
-/// <param name="Mode">"api" or "local", or "batch" for batch work.</param>
+/// <param name="Provider">The connection's provider, such as "claude".</param>
+/// <param name="Mode">"cli", "api" or "local", or "batch" for batch work.</param>
 /// <param name="Model">The model that answered, as reported, or else the one asked for.</param>
 /// <param name="Effort">The reasoning level asked for.</param>
-/// <param name="Metered">True when this attempt cost money: a metered connection, or a plan's paid overage.</param>
+/// <param name="PayAsYouGo">True when this attempt could be charged: an API, or a plan's paid overage.</param>
 /// <param name="ElapsedMilliseconds">How long it took, when something was sent.</param>
 /// <param name="RetryAt">When this connection may be tried again, if it must wait.</param>
 /// <param name="Usage">Tokens and costs, as reported.</param>
 /// <param name="Limits">The connection's allowances as last reported.</param>
 /// <param name="JsonRepair">What was fixed to read the answer as JSON, if anything.</param>
 public sealed record Attempt(string RequestId, string Id, string Status, bool Skipped = false,
-    string? Provider = null, string? Mode = null, string? Model = null, string? Effort = null, bool Metered = false,
+    string? Provider = null, string? Mode = null, string? Model = null, string? Effort = null, bool PayAsYouGo = false,
     long? ElapsedMilliseconds = null, DateTimeOffset? RetryAt = null, Usage? Usage = null,
     IReadOnlyList<Limit>? Limits = null, string? JsonRepair = null);
 

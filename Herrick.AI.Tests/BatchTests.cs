@@ -154,11 +154,11 @@ public class BatchTests : OfflineTest
         var requests = await Requests();
         var never = new Stub((_, _) => throw new Exception("Unexpected network request"));
         using var http = new HttpClient(never);
-        var disallowed = new HerrickAI(new() { OpenAI = Api(metered: true) }, http);
+        var disallowed = new HerrickAI(new() { OpenAI = Api(null) }, http);
         var disallowedJob = await disallowed.SubmitBatchAsync(requests);
         Assert.True(disallowedJob.IsIndividual &&
             (await disallowed.GetBatchResultsAsync(disallowedJob)).All(r => r.Response == null && r.Error != null),
-            "Individual fallback preserves billing permissions and reports unavailable items without inference");
+            "Individual fallback keeps to allowPayAsYouGo and reports unavailable items without inference");
         var client = new HerrickAI(new() { OpenAI = Api() }, http);
         foreach (var bad in new[] { Array.Empty<BatchRequest>(), [requests[0], requests[0]],
             Enumerable.Range(0, 1001).Select(i => new BatchRequest(i.ToString(), "prompt")).ToArray() })
@@ -235,19 +235,19 @@ public class BatchTests : OfflineTest
         using var http = new HttpClient(stub);
         var client = new HerrickAI(new()
         {
-            Grok = Api(), Ollama = new("local-model", Local: new()),
+            Ollama = new("local-model"), Grok = Api(),
             LogToFile = true, LogDirectory = Path.Combine(Folder, "batch-individual")
         }, http);
         var job = await client.SubmitBatchAsync<House>(requests);
         Assert.True(job.IsIndividual && (await client.GetBatchStatusAsync(job)).IsCompleted &&
             grokCalls == 1 && localCalls == 3,
-            "Without native batches, items run individually in configured order with shared cooldowns");
+            "Without native batches, items run one at a time through the connections, in their order");
         job = JsonSerializer.Deserialize<BatchJob>(JsonSerializer.Serialize(job))!;
         var results = await client.GetBatchResultsAsync<House>(job);
         Assert.True(results.Select(r => r.Id).SequenceEqual(["a", "b", "c"]) &&
             results[0].Response?.Data.Color == "blue" && results[0].Response?.Usage?.TotalTokens == 14 &&
             results[1].Error != null && results[2].Response?.Data.Color == "blue" &&
-            results[0].Response?.Attempts[0].Status == "HTTP 429",
+            results[0].Response?.Attempts is [{ Id: "ollama", Status: "ok" }],
             "Individual batch results preserve IDs, validation, JSON repair, attempts, usage and partial errors");
         var calls = stub.Calls;
         Assert.True((await client.GetBatchResultsAsync(job))[0].Response?.Provider == "ollama" && stub.Calls == calls,

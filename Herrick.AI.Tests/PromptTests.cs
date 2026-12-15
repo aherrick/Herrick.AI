@@ -33,7 +33,7 @@ public class PromptTests : OfflineTest
             return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         });
         using var http = new HttpClient(stub);
-        var apis = new HerrickAI(new() { OpenAI = Api(), Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Url) }, http);
+        var apis = new HerrickAI(new() { OpenAI = Api(), Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Var(Url)) }, http);
         await Assert.ThrowsAnyAsync<UnavailableException>(() => apis.QueryAsync(prompt));
         static string Mime(string? url) => url?.Split(';')[0].Replace("data:", "") ?? "";
         static string Join(JsonNode? parts, Func<JsonNode, string?> read) =>

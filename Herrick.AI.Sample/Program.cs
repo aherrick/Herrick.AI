@@ -24,7 +24,7 @@ try
     else
     {
         client.OnAttemptStarting = route =>
-            Console.Error.WriteLine($"[TRY] {route.Id}  {route.Model}" + (route.Metered ? "  (metered)" : ""));
+            Console.Error.WriteLine($"[TRY] {route.Id}  {route.Model}" + (route.PayAsYouGo ? "  (pay-as-you-go)" : ""));
         client.OnAttempt = attempt => Console.Error.WriteLine(AttemptLog.Format(attempt));
     }
     if (args.Length > 0)

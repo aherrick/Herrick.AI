@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Tests;
 
-/// <summary>Which connection answers: the order written, plans before billing, cooldowns, skips and fallback.</summary>
+/// <summary>Which connection answers: the order written, plans before pay-as-you-go, cooldowns, skips and fallback.</summary>
 public class RoutingTests : OfflineTest
 {
     [Fact]
@@ -46,23 +46,59 @@ public class RoutingTests : OfflineTest
     }
 
     [Fact]
+    public async Task ClientsMadeWithAnotherShareWhatItLearned()
+    {
+        var clock = new Clock();
+        var openai = 0;
+        var stub = new Stub((req, _) =>
+        {
+            if (req.RequestUri!.Host != "api.openai.com") return Ok(Good);
+            ++openai;
+            var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            limited.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(30));
+            return limited;
+        });
+        using var http = new HttpClient(stub);
+        var log = new List<Attempt>();
+        var desktop = new HerrickAI(new() { OpenAI = Api(), Grok = Api() }, http) { Clock = clock, OnAttempt = log.Add };
+        await desktop.QueryAsync("one");
+
+        // An app's own settings, as its ai.json would have them, with the same connections set up the same way.
+        var app = desktop.With(Settings.Parse($$"""
+            // This app's connections
+            {
+              "openai": { "model": "test-model", "effort": "low", "api": { "key": "{{Var(Key)}}", "allowPayAsYouGo": true } },
+              "grok": { "model": "test-model", "effort": "low", "api": { "key": "{{Var(Key)}}", "allowPayAsYouGo": true } },
+            }
+            """));
+        var shared = await app.QueryAsync("two");
+        Assert.True(shared.Provider == "grok" && shared.Attempts[0] is { Id: "openai-api", Status: "HTTP 429", Skipped: true } &&
+            openai == 1, "A client made With another skips the connection it found rate limited, without sending to it");
+
+        var other = desktop.With(new() { OpenAI = new("other-model", "low", Api: new(Var(Key), AllowPayAsYouGo: true)), Grok = Api() });
+        var apart = await other.QueryAsync("three");
+        Assert.True(apart.Provider == "grok" && apart.Attempts[0] is { Id: "openai-api", Skipped: false } && openai == 2 &&
+            log.Count == 6, "A connection set up another way learns for itself, and the callbacks come along");
+    }
+
+    [Fact]
     public async Task NothingIsSentWhenNoConnectionMayRun()
     {
         var never = new Stub((_, _) => throw new Exception("Unexpected request"));
         using var http = new HttpClient(never);
-        var filtered = new HerrickAI(new() { OpenAI = Api(metered: true), Claude = Api(metered: true), Grok = Api() }, http)
+        var filtered = new HerrickAI(new() { OpenAI = Api(null), Claude = Api(null), Grok = Api() }, http)
         {
             CanUse = _ => false
         };
         var e = await Assert.ThrowsAnyAsync<UnavailableException>(() => filtered.QueryAsync("x"));
-        Assert.True(e.Attempts.Count == 3, "Billing gate, preflight and aggregate failure");
+        Assert.True(e.Attempts.Count == 3, "Pay-as-you-go gate, preflight and aggregate failure");
         var snapshot = await new HerrickAI(new()
         {
-            OpenAI = Api(metered: true), Grok = new("m", Api: new("HERRICK_AI_UNSET_KEY", Metered: false)),
-            Ollama = new("local-model", Local: new())
+            OpenAI = Api(null), Grok = new("m", Api: new(Var("HERRICK_AI_UNSET_KEY"), AllowPayAsYouGo: true)),
+            Ollama = new("local-model")
         }, http).GetAvailabilityAsync(refresh: true);
         Assert.True(snapshot.Select(a => $"{a.Route.Id}:{a.Status}").SequenceEqual(
-                ["openai-api:billing disabled", "grok-api:key unavailable", "ollama-local:available"]),
+                ["ollama:available", "openai-api:pay-as-you-go not allowed", "grok-api:key unavailable"]),
             "Availability lists every connection in order without sending a prompt");
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             new HerrickAI(new() { Grok = Api() }, http).QueryAsync("x", new CancellationToken(true)));
@@ -70,19 +106,26 @@ public class RoutingTests : OfflineTest
     }
 
     [Fact]
-    public async Task ApiLimitsFallBackToALocalCli()
+    public async Task AnApiAnswersOnceThePlanIsUsedUp()
     {
         var path = Path.Combine(Folder, "ai.json");
         File.WriteAllText(path, JsonSerializer.Serialize(new { openai = Api(), gemini = Cli() }));
-        var stub = new Stub((_, _) => new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+        var stub = new Stub((_, _) => Ok(Good));
         using var http = new HttpClient(stub);
         var client = new HerrickAI(Settings.Load(path), http);
-        var first = await client.QueryAsync("hello");
-        var second = await client.QueryAsync("hello again");
-        Assert.True(first.Text == "ok" && first.Attempts is
-            [{ Id: "openai-api", Status: "HTTP 429" }, { Id: "gemini-local", Status: "ok" }] &&
-            second.Attempts[0] is { Status: "HTTP 429", Skipped: true } && second.Provider == "gemini" && stub.Calls == 1,
-            "One config and client handle API limits, local fallback and cooldown");
+        const string Limit = "HERRICK_AI_LIMIT_TEST";
+        try
+        {
+            Environment.SetEnvironmentVariable(Limit, "exhausted");
+            var first = await client.QueryAsync("hello");
+            var second = await client.QueryAsync("hello again");
+            Assert.True(first.Provider == "openai" && first.Attempts is
+                [{ Id: "gemini-cli", Status: "allowance exhausted", Skipped: true },
+                 { Id: "openai-api", Status: "ok", PayAsYouGo: true }] &&
+                second.Attempts[0] is { Id: "gemini-cli", Skipped: true } && second.Provider == "openai" && stub.Calls == 2,
+                "The plan goes first, and once it's used up an API that may charge answers until the plan resets");
+        }
+        finally { Environment.SetEnvironmentVariable(Limit, null); }
     }
 
     [Fact]
@@ -112,7 +155,7 @@ public class RoutingTests : OfflineTest
             }
         });
         using var http = new HttpClient(probe);
-        var vision = new HerrickAI(new() { Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Url) }, http);
+        var vision = new HerrickAI(new() { Claude = Api(), Gemini = Api(), AzureFoundry = Api(endpoint: Var(Url)) }, http);
         var house = await vision.QueryAsync("color?", [image]);
         Assert.True(house.Text == "{\"color\":\"red\"}" && house.Provider == "azureFoundry" &&
             house.Attempts[0].Status == "HTTP 503" && house.Attempts[1].Status == "HTTP 503",
@@ -168,29 +211,68 @@ public class RoutingTests : OfflineTest
     }
 
     [Fact]
-    public async Task PlansGoBeforeAnythingThatBills()
+    public async Task PlansGoBeforePayAsYouGo()
     {
-        var ordered = new HerrickAI(new() { OpenAI = Api(metered: true), Gemini = Cli(), AllowMetered = true })
+        var ordered = new HerrickAI(new() { OpenAI = Api(null), Gemini = Cli(), AllowPayAsYouGo = true })
         {
             CanUse = _ => false
         };
         var e = await Assert.ThrowsAnyAsync<UnavailableException>(() => ordered.QueryAsync("order"));
-        Assert.True(e.Attempts.Select(a => a.Id).SequenceEqual(["gemini-local", "openai-api"]),
-            "A plan written after a metered API is still tried first");
+        Assert.True(e.Attempts.Select(a => a.Id).SequenceEqual(["gemini-cli", "openai-api"]),
+            "A plan written after an API is still tried first");
 
         const string Limit = "HERRICK_AI_LIMIT_TEST";
         try
         {
             // Grok is used up but pays for overage; Claude Code still has its plan.
             Environment.SetEnvironmentVariable(Limit, "overage");
-            var planFirst = await new HerrickAI(new() { Grok = Cli(), Claude = Cli(), AllowMetered = true }).QueryAsync("hello");
-            Assert.True(planFirst.Provider == "claude" && planFirst.Attempts is [{ Id: "claude-local", Metered: false }],
+            var planFirst = await new HerrickAI(new() { Grok = Cli(), Claude = Cli(), AllowPayAsYouGo = true }).QueryAsync("hello");
+            Assert.True(planFirst.Provider == "claude" && planFirst.Attempts is [{ Id: "claude-cli", PayAsYouGo: false }],
                 "A plan with allowance goes before another plan's paid overage");
-            var overage = await new HerrickAI(new() { Grok = Cli(), Gemini = Cli(), AllowMetered = true }).QueryAsync("hello");
+            var overage = await new HerrickAI(new() { Grok = Cli(), Gemini = Cli(), AllowPayAsYouGo = true }).QueryAsync("hello");
             Assert.True(overage.Provider == "grok" && overage.Attempts is
-                [{ Id: "gemini-local", Status: "allowance exhausted", Skipped: true }, { Id: "grok-local", Status: "ok", Metered: true }],
-                "Paid overage is tried after the plans, and its attempt is marked metered");
+                [{ Id: "gemini-cli", Status: "allowance exhausted", Skipped: true }, { Id: "grok-cli", Status: "ok", PayAsYouGo: true }],
+                "Paid overage is tried after the plans, and its attempt is marked pay-as-you-go");
+            var own = await new HerrickAI(new() { Grok = new("test-model", "low", Cli: new(FakeCli.Exe, AllowPayAsYouGo: true)) })
+                .QueryAsync("hello");
+            var refused = await Assert.ThrowsAsync<UnavailableException>(() => new HerrickAI(new()
+            {
+                Grok = new("test-model", "low", Cli: new(FakeCli.Exe, AllowPayAsYouGo: false)), AllowPayAsYouGo = true
+            }).QueryAsync("hello"));
+            Assert.True(own.Attempts is [{ Id: "grok-cli", Status: "ok", PayAsYouGo: true }] &&
+                refused.Attempts is [{ Id: "grok-cli", Status: "allowance exhausted" }],
+                "A cli's own allowPayAsYouGo decides its paid overage, whatever the file allows");
         }
         finally { Environment.SetEnvironmentVariable(Limit, null); }
+    }
+
+    [Fact]
+    public async Task WaitingForAvailabilityAnswersOnceAConnectionReopens()
+    {
+        var calls = 0;
+        using var http = new HttpClient(new Stub((_, _) =>
+        {
+            if (++calls > 1) return Ok(Good);
+            var limited = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+            limited.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(1));
+            return limited;
+        }));
+        var client = new HerrickAI(new() { OpenAI = Api() }, http) { WaitForAvailability = true };
+        var failed = await Assert.ThrowsAsync<UnavailableException>(() => client.QueryAsync("one"));
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var answer = await client.QueryAsync("two");
+        Assert.True(failed.Attempts is [{ Status: "HTTP 429", Skipped: false }] && answer.Provider == "openai" &&
+            calls == 2 && timer.Elapsed >= TimeSpan.FromSeconds(0.5),
+            "A prompt that was sent and failed still throws, and one that nothing could take waits until it can");
+
+        var budget = new ProviderSettings("test-model", "low",
+            Api: new(Var(Key), AllowPayAsYouGo: true, MonthlyBudget: 5), Price: new(Input: 2, Output: 10));
+        var spent = new HerrickAI(new() { OpenAI = budget }, http) { SpentThisMonth = _ => 5, WaitForAvailability = true };
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => spent.QueryAsync("three", cancel.Token));
+        var refused = await Assert.ThrowsAsync<UnavailableException>(() =>
+            new HerrickAI(new() { OpenAI = Api(null) }, http) { WaitForAvailability = true }.QueryAsync("four"));
+        Assert.True(refused.Attempts is [{ Status: "pay-as-you-go not allowed" }] && calls == 2,
+            "A wait can be cancelled, and nothing waits for a connection that won't open by itself");
     }
 }

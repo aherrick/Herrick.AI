@@ -54,11 +54,6 @@ static class FakeCli
             Console.WriteLine("""{"running":true,"webUrls":["http://127.0.0.1:54321"]}""");
             return 0;
         }
-        if (args is ["model", "list", "--loaded", "-o", "json"])
-        {
-            Console.WriteLine("""{"models":[{"id":"embed","type":"Embedding"},{"id":"local-phi","type":"Chat"}]}""");
-            return 0;
-        }
         if (args[0] == "usage")
         {
             if (Environment.GetEnvironmentVariable("HERRICK_AI_USAGE_TRACE") is { Length: > 0 } trace)

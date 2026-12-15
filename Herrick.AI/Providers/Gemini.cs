@@ -104,7 +104,7 @@ internal sealed class GeminiCli(Route route) : Provider(route), IQuotaCheck
         {"permissions":{"deny":["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}}
         """;
 
-    string Exe => Route.CliPath ?? "agy";
+    string Exe => CliPath ?? "agy";
 
     public override async Task<Reply> SendAsync(Call call, CancellationToken ct)
     {

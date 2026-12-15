@@ -5,25 +5,33 @@ using System.Text.RegularExpressions;
 namespace Herrick.AI;
 
 /// <summary>
-/// Your connections and limits, usually read from ai.json. Connections run in the order written: providers top to
-/// bottom, and "local" and "api" in their order inside each provider. Leave a provider or mode out to never use it.
+/// Your connections and limits, usually read from ai.json. What you have already paid for goes first, in the order
+/// written: providers top to bottom, a provider's cli before its api, and local models. Pay-as-you-go connections
+/// come after them, in the same order. Leave a provider or connection out to never use it.
 /// </summary>
 public sealed class Settings
 {
+    // ai.json is written by hand, so it may explain itself in comments.
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
         AllowDuplicateProperties = false,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         RespectRequiredConstructorParameters = true,
-        RespectNullableAnnotations = true
+        RespectNullableAnnotations = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+    static readonly JsonDocumentOptions Document = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true
     };
 
     // Herrick.AI.Desktop keeps its settings here, so an app without its own uses the computer's.
     static readonly string Shared = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Herrick.AI", "ai.json");
 
-    readonly List<(string Name, ProviderSettings Provider)> providers = [];
-    readonly HashSet<string> localFirst = new(StringComparer.OrdinalIgnoreCase);
+    readonly List<(string Name, Func<Settings, Route[]> Routes)> providers = [];
+    string[]? keyVariables;
 
     /// <summary>
     /// Reads ai.json from the working directory, or beside the app, or else the one Herrick.AI.Desktop keeps in
@@ -31,30 +39,50 @@ public sealed class Settings
     /// </summary>
     public static Settings Load(string? path = null)
     {
-        path ??= new[] { "ai.json", Path.Combine(AppContext.BaseDirectory, "ai.json"), Shared }.FirstOrDefault(File.Exists)
-            ?? throw new FileNotFoundException(
-                $"No ai.json in the working directory, beside the app, or in {Path.GetDirectoryName(Shared)}.", "ai.json");
-        using var document = JsonDocument.Parse(File.ReadAllText(path));
-        var settings = document.RootElement.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
-        // Deserializing loses the order of "local" and "api" inside a provider, so read it from the document.
-        foreach (var provider in document.RootElement.EnumerateObject())
-            if (provider.Value.ValueKind == JsonValueKind.Object && provider.Value.EnumerateObject()
-                .Select(p => p.Name.ToLowerInvariant()).FirstOrDefault(name => name is "local" or "api") == "local")
-                settings.localFirst.Add(provider.Name);
-        return settings;
+        path ??= AppFile() ?? (File.Exists(Shared) ? Shared : null) ?? throw new FileNotFoundException(
+            $"No ai.json in the working directory, beside the app, or in {Path.GetDirectoryName(Shared)}.", "ai.json");
+        return Parse(File.ReadAllText(path));
+    }
+
+    /// <summary>Reads settings written as in ai.json, comments and all.</summary>
+    public static Settings Parse(string json)
+    {
+        using var document = JsonDocument.Parse(json, Document);
+        var outdated = new List<string>();
+        Outdated(document.RootElement, "", outdated);
+        if (outdated.Count > 0)
+            throw new JsonException("ai.json has settings from Herrick.AI 1. Change them like this:" +
+                string.Concat(outdated.Select(change => Environment.NewLine + "- " + change)));
+        return document.RootElement.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
+    }
+
+    /// <summary>
+    /// The app's own ai.json, in the working directory or else beside the app, or null when it has none. The one
+    /// Herrick.AI.Desktop keeps doesn't count.
+    /// </summary>
+    internal static string? AppFile()
+    {
+        var shared = Path.GetFullPath(Shared);
+        return new[] { "ai.json", Path.Combine(AppContext.BaseDirectory, "ai.json") }.Select(Path.GetFullPath)
+            .FirstOrDefault(path => File.Exists(path) && !string.Equals(path, shared, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Write a diagnostic log: connections tried, statuses, tokens and allowances, never prompts or answers.</summary>
     public bool LogToFile { get; init; }
-    /// <summary>Where the log goes. By default, Herrick.AI\logs in the local app data folder.</summary>
+    /// <summary>Where the log goes, and it may hold ${NAME}. By default, Herrick.AI\logs in the local app data folder.</summary>
     public string? LogDirectory { get; init; }
     /// <summary>Read allowances that can be checked for free before sending. On by default.</summary>
     public bool FetchQuota { get; init; } = true;
     /// <summary>
-    /// Allow spending beyond flat-rate plans: connections that bill per use, and a plan's paid overage once its
-    /// allowance runs out. Off by default.
+    /// Allow spending money: an API, which may charge for any prompt, and a plan's paid overage once its allowance runs
+    /// out. Off by default. A connection's own allowPayAsYouGo replaces this one.
     /// </summary>
-    public bool AllowMetered { get; init; }
+    public bool AllowPayAsYouGo { get; init; }
+    /// <summary>
+    /// How much of each plan window to keep for yourself, from 0 to 100 percent: a CLI stops once only this much is
+    /// left, until the window starts over. 0 by default. A cli's own reservePercent replaces this one.
+    /// </summary>
+    public int ReservePercent { get; init; }
     /// <summary>How long one connection gets to answer before the next is tried.</summary>
     public int TimeoutSeconds { get; init; } = 300;
     /// <summary>How long a connection waits after a failure that reported no reset time.</summary>
@@ -73,92 +101,151 @@ public sealed class Settings
     public ProviderSettings? Claude { get; init => field = Add("claude", value); }
     /// <summary>Azure AI Foundry: a deployment's OpenAI-compatible API. API only.</summary>
     public ProviderSettings? AzureFoundry { get; init => field = Add("azureFoundry", value); }
-    /// <summary>Foundry Local: models served on this machine. Local only.</summary>
-    public ProviderSettings? FoundryLocal { get; init => field = Add("foundryLocal", value); }
-    /// <summary>Ollama: models served on this machine. Local only.</summary>
-    public ProviderSettings? Ollama { get; init => field = Add("ollama", value); }
+    /// <summary>Foundry Local: a model served on this machine.</summary>
+    public LocalModelSettings? FoundryLocal { get; init => field = Add("foundryLocal", value); }
+    /// <summary>Ollama: a model served on this machine.</summary>
+    public LocalModelSettings? Ollama { get; init => field = Add("ollama", value); }
 
     ProviderSettings Add(string name, ProviderSettings? provider)
     {
-        if (provider?.Api == null && provider?.Local == null)
-            throw new ArgumentException($"Configure api or local for {name}.");
+        if (provider?.Cli == null && provider?.Api == null) throw new ArgumentException($"Configure cli or api for {name}.");
+        return Add(name, provider, settings => provider.Routes(name, settings));
+    }
+
+    LocalModelSettings Add(string name, LocalModelSettings? local) =>
+        Add(name, local ?? throw new ArgumentException($"Give {name} a model."), _ => local.Routes(name));
+
+    T Add<T>(string name, T provider, Func<Settings, Route[]> routes)
+    {
         if (providers.Any(p => p.Name == name))
-            throw new JsonException($"Duplicate provider '{name}'. Put api and local in one provider object.");
-        providers.Add((name, provider));
+            throw new JsonException($"Duplicate provider '{name}'. Put cli and api in one provider object.");
+        providers.Add((name, routes));
         return provider;
     }
 
-    internal IEnumerable<string> KeyVariables => providers.Select(p => p.Provider.Api?.KeyEnv).OfType<string>();
+    // API keys named as ${NAME} are taken out of a CLI's environment, so it uses its own sign-in.
+    internal IReadOnlyList<string> KeyVariables =>
+        keyVariables ??= Routes().SelectMany(route => Variables.Names(route.Key)).Distinct().ToArray();
 
     internal IReadOnlyList<Route> Routes()
     {
         if (providers.Count == 0) throw new ArgumentException("Configure at least one provider.");
         if (TimeoutSeconds is < 1 or > 86400 || CooldownSeconds is < 1 or > 31536000 || MaxOutputTokens < 1)
             throw new ArgumentException("Check timeoutSeconds, cooldownSeconds and maxOutputTokens.");
-        return providers.SelectMany(p =>
+        if (ReservePercent is < 0 or > 100) throw new ArgumentException("Set reservePercent from 0 to 100.");
+        var routes = providers.SelectMany(p => p.Routes(this)).ToArray();
+        return [.. routes.Where(r => !r.PayAsYouGo), .. routes.Where(r => r.PayAsYouGo)];
+    }
+
+    internal static Route Valid(Route route)
+    {
+        var id = route.Id;
+        if (string.IsNullOrWhiteSpace(route.Model)) throw new ArgumentException($"Give {id} a model.");
+        if (route.Model.Equals("auto", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"Name the model {id} should use. \"auto\" is no longer supported.");
+        // Effort reaches CLI arguments, so it must be a plain word.
+        if (route.Effort is { } effort && !Regex.IsMatch(effort, "^[a-z0-9_-]+$") || route.MonthlyBudget < 0 ||
+            route.Price is { } price && (price.Input < 0 || price.Output < 0 || price.CachedInput < 0))
+            throw new ArgumentException($"Invalid configuration for {id}.");
+        if (route.Mode == "api" && string.IsNullOrWhiteSpace(route.Key))
+            throw new ArgumentException($"Give {id} a key, such as \"key\": \"${{MY_API_KEY}}\".");
+        if (route.ReservePercent is < 0 or > 100) throw new ArgumentException($"Set {id}'s reservePercent from 0 to 100.");
+        if (route.MonthlyBudget != null && !route.AllowPayAsYouGo)
+            throw new ArgumentException(
+                $"{id} has a monthlyBudget, which limits pay-as-you-go spending. Give it \"allowPayAsYouGo\": true too.");
+        // Most providers don't say what a prompt cost, so without a price a budget would never fill up.
+        if (route.MonthlyBudget != null && route.Price == null)
+            throw new ArgumentException(
+                $"{id} has a monthlyBudget, but Herrick.AI doesn't know what {route.Model} costs. Give it a price.");
+        return route;
+    }
+
+    // Herrick.AI 1 settings, and what replaced each, so an old ai.json says exactly what to change.
+    static void Outdated(JsonElement element, string path, List<string> changes)
+    {
+        if (element.ValueKind != JsonValueKind.Object) return;
+        foreach (var property in element.EnumerateObject())
         {
-            var routes = p.Provider.Routes(p.Name);
-            return localFirst.Contains(p.Name) ? Enumerable.Reverse(routes) : routes;
-        }).ToArray();
+            var at = path.Length == 0 ? property.Name : path + "." + property.Name;
+            // A variable's name is safe to repeat. Anything else, such as a key put there by mistake, is not.
+            var name = property.Value.ValueKind == JsonValueKind.String &&
+                Regex.IsMatch(property.Value.GetString()!, "^[A-Za-z_][A-Za-z0-9_]*$") ? property.Value.GetString() : "NAME";
+            var change = property.Name.ToLowerInvariant() switch
+            {
+                "allowmetered" => "rename it to allowPayAsYouGo",
+                "metered" => "remove it. allowPayAsYouGo decides what may cost money",
+                "keyenv" => $"replace it with \"key\": \"${{{name}}}\"",
+                "endpointenv" => $"replace it with \"endpoint\": \"${{{name}}}\"",
+                "local" when path.ToLowerInvariant() is "ollama" or "foundrylocal" =>
+                    $"move what is inside it up into {path}, beside model",
+                "local" => "rename it to cli",
+                _ => null
+            };
+            if (change != null) changes.Add($"{at}: {change}.");
+            else Outdated(property.Value, at, changes);
+        }
     }
 }
 
-/// <summary>One provider. Configure "local", "api" or both; each may override the shared model, effort and price.</summary>
-/// <param name="Model">The model both modes ask for, unless one names its own. "auto" picks a loaded local model.</param>
+/// <summary>A provider with a CLI and an API, such as Claude. Configure "cli", "api" or both.</summary>
+/// <param name="Model">The model both ask for, unless one names its own.</param>
 /// <param name="Effort">A reasoning level such as "low" or "high". Leave it out for the provider's default.</param>
+/// <param name="Cli">The provider's CLI, signed in to your plan.</param>
 /// <param name="Api">The provider's cloud API.</param>
-/// <param name="Local">The provider's CLI, or its model server on this machine.</param>
-/// <param name="Price">The model's price, for the costs the provider doesn't report.</param>
-public sealed record ProviderSettings(string Model, string? Effort = null, ApiSettings? Api = null,
-    LocalSettings? Local = null, Price? Price = null)
+/// <param name="Price">The model's price, when Herrick.AI doesn't know it, for the costs the provider doesn't report.</param>
+public sealed record ProviderSettings(string Model, string? Effort = null, CliSettings? Cli = null,
+    ApiSettings? Api = null, Price? Price = null)
 {
-    internal Route[] Routes(string name)
+    internal Route[] Routes(string name, Settings settings)
     {
         var routes = new List<Route>();
+        if (Cli is { } cli)
+            routes.Add(new(name, "cli", cli.Model ?? Model, cli.Effort ?? Effort,
+                cli.AllowPayAsYouGo ?? settings.AllowPayAsYouGo, CliPath: cli.CliPath,
+                Price: cli.Price ?? Price ?? Prices.Of(cli.Model ?? Model), MonthlyBudget: cli.MonthlyBudget,
+                ReservePercent: cli.ReservePercent ?? settings.ReservePercent));
         if (Api is { } api)
-            routes.Add(new(name, "api", api.Model ?? Model, api.Effort ?? Effort, api.Metered, api.KeyEnv, api.EndpointEnv,
-                Price: api.Price ?? Price, MonthlyBudget: api.MonthlyBudget));
-        if (Local is { } local)
-            routes.Add(new(name, "local", local.Model ?? Model, local.Effort ?? Effort, local.Metered,
-                CliPath: local.CliPath, Endpoint: local.Endpoint, Price: local.Price ?? Price,
-                MonthlyBudget: local.MonthlyBudget));
-        foreach (var route in routes)
-        {
-            // Effort reaches CLI arguments, so it must be a plain word.
-            if (string.IsNullOrWhiteSpace(route.Model) || route.Effort is { } effort && !Regex.IsMatch(effort, "^[a-z0-9_-]+$")
-                || route.Mode == "api" && string.IsNullOrWhiteSpace(route.KeyEnv) || route.MonthlyBudget < 0
-                || route.Price is { } price && (price.Input < 0 || price.Output < 0 || price.CachedInput < 0))
-                throw new ArgumentException($"Invalid configuration for {route.Id}.");
-            // Most providers don't say what a prompt cost, so without a price a budget would never fill up.
-            if (route.MonthlyBudget != null && route.Price == null)
-                throw new ArgumentException($"Give {route.Id} a price, so its monthly budget can count what it spends.");
-        }
-        return routes.ToArray();
+            routes.Add(new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
+                api.AllowPayAsYouGo ?? settings.AllowPayAsYouGo, Endpoint: api.Endpoint,
+                Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget)
+                { Key = api.Key });
+        return routes.Select(Settings.Valid).ToArray();
     }
 }
 
-/// <summary>A cloud API. Its key is read from the environment variable named by KeyEnv, never from a file.</summary>
-/// <param name="KeyEnv">The environment variable that holds the API key.</param>
-/// <param name="EndpointEnv">The environment variable that holds the endpoint. Azure AI Foundry needs one.</param>
-/// <param name="Metered">True when calls cost money. Metered connections run only with allowMetered or a budget.</param>
-/// <param name="Model">This mode's own model.</param>
-/// <param name="Effort">This mode's own reasoning level.</param>
-/// <param name="Price">This mode's own price.</param>
-/// <param name="MonthlyBudget">
-/// The most it may spend in a calendar month, in US dollars. A metered connection with a budget runs without
-/// allowMetered until the budget is spent. It needs a price, to count what each prompt cost, and the client must be
-/// told what was spent: Herrick.AI.Desktop does that.
-/// </param>
-public sealed record ApiSettings(string KeyEnv, string? EndpointEnv = null, bool Metered = true,
-    string? Model = null, string? Effort = null, Price? Price = null, decimal? MonthlyBudget = null);
+/// <summary>A provider's CLI, signed in to your plan. A setting here replaces the provider's, or the file's.</summary>
+/// <param name="CliPath">The CLI to run, when it isn't the usual one on the PATH. It may hold ${NAME}.</param>
+/// <param name="Model">This CLI's own model.</param>
+/// <param name="Effort">This CLI's own reasoning level.</param>
+/// <param name="ReservePercent">How much of each plan window to keep for yourself, from 0 to 100 percent.</param>
+/// <param name="AllowPayAsYouGo">Keep going on the plan's paid overage, once its allowance runs out.</param>
+/// <param name="MonthlyBudget">The most the paid overage may cost in a calendar month, in US dollars.</param>
+/// <param name="Price">This CLI's own price.</param>
+public sealed record CliSettings(string? CliPath = null, string? Model = null, string? Effort = null,
+    int? ReservePercent = null, bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null);
 
-/// <summary>A CLI signed in to your subscription, or a model server on this machine.</summary>
-/// <param name="CliPath">The CLI to run, when it isn't the usual one on the PATH.</param>
-/// <param name="Endpoint">A local model server's URL, when it isn't the usual one.</param>
-/// <param name="Metered">True when this connection bills per use, such as a CLI without a plan.</param>
-/// <param name="Model">This mode's own model.</param>
-/// <param name="Effort">This mode's own reasoning level.</param>
-/// <param name="Price">This mode's own price.</param>
-/// <param name="MonthlyBudget">The most it may spend in a calendar month, in US dollars, with a price, as for an API.</param>
-public sealed record LocalSettings(string? CliPath = null, string? Endpoint = null, bool Metered = false,
-    string? Model = null, string? Effort = null, Price? Price = null, decimal? MonthlyBudget = null);
+/// <summary>
+/// A cloud API. Any API may charge for a prompt, so it runs only with allowPayAsYouGo, here or for the whole file. A
+/// free key can't charge, so give it allowPayAsYouGo. A setting here replaces the provider's, or the file's.
+/// </summary>
+/// <param name="Key">The API key. Write "${NAME}" to read it from that environment variable, so it stays out of the file.</param>
+/// <param name="Endpoint">The API's URL. Azure AI Foundry needs one, ending in /openai/v1/. It may hold ${NAME}.</param>
+/// <param name="Model">This API's own model. For Azure AI Foundry, the deployment's name.</param>
+/// <param name="Effort">This API's own reasoning level.</param>
+/// <param name="AllowPayAsYouGo">Let this API run, which may cost money.</param>
+/// <param name="MonthlyBudget">
+/// The most it may spend in a calendar month, in US dollars. It needs allowPayAsYouGo, and a price unless Herrick.AI
+/// knows the model's. The client must be told what was spent: Herrick.AI.Desktop does that.
+/// </param>
+/// <param name="Price">This API's own price.</param>
+public sealed record ApiSettings(string Key, string? Endpoint = null, string? Model = null, string? Effort = null,
+    bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null);
+
+/// <summary>A model served on this machine, by Ollama or Foundry Local. Prompts stay here, and cost nothing.</summary>
+/// <param name="Model">The model to ask for, such as "qwen3-vl:8b". It must be installed.</param>
+/// <param name="Endpoint">The server's URL, when it isn't the usual one. It must be on this machine. It may hold ${NAME}.</param>
+/// <param name="CliPath">Foundry Local only: its CLI, when it isn't on the PATH. Without an endpoint, it finds the server.</param>
+public sealed record LocalModelSettings(string Model, string? Endpoint = null, string? CliPath = null)
+{
+    internal Route[] Routes(string name) => [Settings.Valid(new(name, "local", Model, CliPath: CliPath, Endpoint: Endpoint))];
+}

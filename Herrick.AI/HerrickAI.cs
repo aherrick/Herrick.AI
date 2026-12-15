@@ -9,15 +9,15 @@ namespace Herrick.AI;
 
 /// <summary>
 /// Sends each prompt to the first configured connection that can take it, and moves on when one is unavailable or
-/// fails. Plans and local models go first, in the order of your settings. Anything that bills per use (metered
-/// connections, and a plan's paid overage) goes last, again in your order, and only with allowMetered or within a
-/// connection's monthly budget. Create one and keep it: it remembers cooldowns and allowances for its lifetime.
-/// Prompts never share history.
+/// fails. Plans and local models go first, in the order of your settings. Anything pay-as-you-go (an API, and a plan's
+/// paid overage) goes last, again in your order, and only with allowPayAsYouGo, within any monthly budget. Create one
+/// and keep it: it remembers cooldowns and allowances for its lifetime. Prompts never share history.
 /// </summary>
 /// <remarks>
 /// Allowances are known in two ways. Codex, Gemini CLI and Grok CLI can be checked for free, so a reading older than
 /// a minute is refreshed before they are tried. Everything else reports what is left in its answers and errors, such
-/// as rate-limit headers. Either way, an exhausted connection waits until its reported reset. Nothing is estimated.
+/// as rate-limit headers. Either way, an exhausted connection, or a plan down to its reserve, waits until its reported
+/// reset. Nothing is estimated.
 /// </remarks>
 public sealed partial class HerrickAI
 {
@@ -31,6 +31,8 @@ public sealed partial class HerrickAI
 
     readonly Settings settings;
     readonly Connection[] connections;
+    // Every connection this client and those made With it have set up, so one set up the same way is shared.
+    readonly ConcurrentDictionary<Route, Connection> pool;
     readonly HttpClient http;
     readonly TextLog? file;
     readonly ConcurrentDictionary<Type, TypedSchema> schemas = new();
@@ -39,15 +41,29 @@ public sealed partial class HerrickAI
     public HerrickAI() : this(Settings.Load()) { }
 
     /// <summary>Uses these settings. Pass an <see cref="HttpClient"/> only to route API calls through your own.</summary>
-    public HerrickAI(Settings settings, HttpClient? http = null)
+    public HerrickAI(Settings settings, HttpClient? http = null) : this(settings, http ?? SharedHttp, new()) { }
+
+    HerrickAI(Settings settings, HttpClient http, ConcurrentDictionary<Route, Connection> pool)
     {
         ArgumentNullException.ThrowIfNull(settings);
         this.settings = settings;
-        connections = settings.Routes().Select(route => new Connection(Provider.Create(route))).ToArray();
-        this.http = http ?? SharedHttp;
+        this.pool = pool;
+        connections = settings.Routes().Select(route => pool.GetOrAdd(route, r => new Connection(Provider.Create(r)))).ToArray();
+        this.http = http;
         FetchQuota = settings.FetchQuota;
-        if (settings.LogToFile) file = new TextLog(settings.LogDirectory, () => Now);
+        if (settings.LogToFile) file = new TextLog(Variables.Expand(settings.LogDirectory), () => Now);
     }
+
+    /// <summary>
+    /// A client for other settings, with this one's callbacks, that shares what this one learns about each connection
+    /// set up the same way in both, such as an allowance used up until its reset. Herrick.AI.Desktop answers an app
+    /// that sends its own settings with one of these.
+    /// </summary>
+    public HerrickAI With(Settings settings) => new(settings, http, pool)
+    {
+        Clock = Clock, CanUse = CanUse, SpentThisMonth = SpentThisMonth, OnAttemptStarting = OnAttemptStarting,
+        OnAttempt = OnAttempt, WaitForAvailability = WaitForAvailability
+    };
 
     /// <summary>Your own check before each attempt. Return false to skip that route.</summary>
     public Func<Route, bool>? CanUse { get; set; }
@@ -62,6 +78,12 @@ public sealed partial class HerrickAI
     public Action<Attempt>? OnAttempt { get; set; }
     /// <summary>Read free allowances before trying a connection. Starts from settings.</summary>
     public bool FetchQuota { get; set; }
+    /// <summary>
+    /// When no connection can be tried, as when every allowance is used up, wait until the first one can, and send the
+    /// prompt then, instead of throwing <see cref="UnavailableException"/>. It still throws when a connection was
+    /// tried and failed, or when none says when it can be tried again. Off by default. Cancel to stop waiting.
+    /// </summary>
+    public bool WaitForAvailability { get; set; }
     /// <summary>The clock for cooldowns and resets. Replace it only in tests.</summary>
     public TimeProvider Clock { get; init; } = TimeProvider.System;
     /// <summary>Today's diagnostic log, when logToFile is on.</summary>
@@ -126,10 +148,32 @@ public sealed partial class HerrickAI
         await Task.WhenAll(connections.Where(c => ConfigSkip(c.Route) == null)
             .Select(c => CheckQuotaAsync(c, requestId, refresh, ct)));
         return connections.Select(c => new Availability(c.Route, Unavailable(c) ?? "available",
-            Wait(c)?.Until, c.Limits ?? [], c.CheckedAt)).ToArray();
+            Wait(c)?.Until, c.Limits ?? [], c.CheckedAt,
+            c.Route.MonthlyBudget == null ? null : SpentThisMonth?.Invoke(c.Route))).ToArray();
     }
 
     async Task<Result> SendAsync(Prompt prompt, Action<string>? read, CancellationToken ct)
+    {
+        while (true)
+        {
+            try { return await SendOnceAsync(prompt, read, ct); }
+            // Only when nothing was sent: a prompt that failed could fail again each time a connection reopens.
+            catch (UnavailableException e) when (WaitForAvailability && e.Attempts.All(a => a.Skipped) &&
+                e.RetryAt is { } retry)
+            {
+                await Task.Delay(Pause(retry, Now), Clock, ct);
+            }
+        }
+    }
+
+    /// <summary>
+    /// How long to wait before sending again: until a connection reopens, but at least a second, and at most an hour,
+    /// as Task.Delay can't wait 50 days and a connection can reopen sooner than it said.
+    /// </summary>
+    internal static TimeSpan Pause(DateTimeOffset retry, DateTimeOffset now) =>
+        TimeSpan.FromTicks(Math.Clamp((retry - now).Ticks, TimeSpan.TicksPerSecond, TimeSpan.TicksPerHour));
+
+    async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         Validate(prompt);
@@ -196,7 +240,7 @@ public sealed partial class HerrickAI
                 using var call = new Call(http, settings, Clock, prompt, Key(route));
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(call.Timeout);
-                file?.Write(requestId, "start", new { route.Id, route.Model, route.Effort, Metered = Bills(connection) });
+                file?.Write(requestId, "start", new { route.Id, route.Model, route.Effort, PayAsYouGo = Bills(connection) });
                 try { OnAttemptStarting?.Invoke(route); } catch (Exception) { }
                 timer.Start();
                 reply = await connection.Provider.SendAsync(call, timeout.Token);
@@ -242,16 +286,16 @@ public sealed partial class HerrickAI
         }
     }
 
-    /// <summary>Whether a prompt sent now would cost money: a metered connection, or a plan on paid overage.</summary>
-    bool Bills(Connection connection) => connection.Route.Metered || connection.InOverage(Now);
+    /// <summary>Whether a prompt sent now could cost money: an API, or a plan on paid overage.</summary>
+    bool Bills(Connection connection) => connection.Route.PayAsYouGo || connection.InOverage(Now);
 
     /// <summary>Why a connection cannot be tried now, or null. Never sends anything.</summary>
     string? Unavailable(Connection connection) => ConfigSkip(connection.Route) ?? Wait(connection)?.Reason;
 
-    // A monthly budget lets a metered connection run without allowMetered, up to the budget.
+    // A plan's paid overage is allowed or not when its allowance is read, so only an API is turned away here.
     string? ConfigSkip(Route route) =>
-        route.Metered && !settings.AllowMetered && route.MonthlyBudget == null ? "billing disabled" :
-        route.KeyEnv != null && Key(route).Length == 0 ? "key unavailable" :
+        route.PayAsYouGo && !route.AllowPayAsYouGo ? "pay-as-you-go not allowed" :
+        route.Key != null && Key(route).Length == 0 ? "key unavailable" :
         route.MonthlyBudget != null && SpentThisMonth == null ? "budget not tracked" : null;
 
     /// <summary>Why a connection must wait, and until when: its monthly budget is spent, or its cooldown or allowance.</summary>
@@ -277,8 +321,8 @@ public sealed partial class HerrickAI
             : usage with { ApiEquivalentUsd = usage.ApiEquivalentUsd ?? price };
     }
 
-    static string Key(Route route) =>
-        route.KeyEnv is { } name ? Environment.GetEnvironmentVariable(name)?.Trim() ?? "" : "";
+    // Read when needed, so a key set after the client was made is found, and never kept.
+    static string Key(Route route) => Variables.Expand(route.Key)?.Trim() ?? "";
 
     /// <summary>
     /// Refreshes a free allowance reading when due, or always with <paramref name="force"/>. A failed check records
@@ -300,8 +344,8 @@ public sealed partial class HerrickAI
                 quota = await check.ReadQuotaAsync(call, timeout.Token);
             }
             catch (Exception) when (!ct.IsCancellationRequested) { }
-            // Paid overage is metered use, so it keeps an exhausted plan open only with allowMetered.
-            connection.Remember(quota?.Limits ?? [], quota?.Overage == true && settings.AllowMetered, Now, Later);
+            // Paid overage is pay-as-you-go, so it keeps an exhausted plan open only with allowPayAsYouGo.
+            connection.Remember(quota?.Limits ?? [], quota?.Overage == true && connection.Route.AllowPayAsYouGo, Now, Later);
             file?.Write(requestId, "quota", new { connection.Route.Id, status = quota == null ? "unavailable" : "available",
                 limits = quota?.Limits, retryAt = Wait(connection)?.Until });
         }
@@ -334,7 +378,7 @@ public sealed partial class HerrickAI
 
     static string NewId() => Guid.NewGuid().ToString("N");
 
-    static void Validate(Prompt prompt)
+    internal static void Validate(Prompt prompt)
     {
         if (prompt.Parts.Any(p => p == null)) throw new ArgumentException("A prompt part is null.");
         if (prompt.Parts.All(p => p.ImagePath == null && string.IsNullOrWhiteSpace(p.Value)))

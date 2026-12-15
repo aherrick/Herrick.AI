@@ -18,14 +18,14 @@ public class QuotaTests : OfflineTest
             Assert.True(answer.Usage?.TotalTokens == 15 && answer.Limits?[0] is { Unit: LimitUnit.Percent } limit &&
                 limit.Remaining == (answer.Provider == "gemini" ? 80 : 75), answer.Provider + " CLI token counts and plan quota");
         }
-        var ordered = new HerrickAI(new() { Gemini = Cli(), Grok = Cli(), FoundryLocal = new("auto", Local: new()) })
+        var ordered = new HerrickAI(new() { Gemini = Cli(), Grok = Cli(), FoundryLocal = new("local-phi") })
         {
             CanUse = _ => false
         };
         for (int i = 0; i < 3; i++)
         {
             var e = await Assert.ThrowsAnyAsync<UnavailableException>(() => ordered.QueryAsync("order"));
-            Assert.True(e.Attempts.Select(a => a.Id).SequenceEqual(["gemini-local", "grok-local", "foundryLocal-local"]),
+            Assert.True(e.Attempts.Select(a => a.Id).SequenceEqual(["gemini-cli", "grok-cli", "foundryLocal"]),
                 "Only configured connections are tried in the same order on each call");
         }
     }
@@ -41,7 +41,7 @@ public class QuotaTests : OfflineTest
             var cached = (await client.GetAvailabilityAsync()).Single();
             clock.Time = clock.Time.AddSeconds(1);
             var fresh = (await client.GetAvailabilityAsync(refresh: true)).Single();
-            Assert.True(first is { IsAvailable: true, Route.Id: "openai-local" } && first.Limits is
+            Assert.True(first is { IsAvailable: true, Route.Id: "openai-cli" } && first.Limits is
                 [{ Name: "5-hour", Remaining: 75, Unit: LimitUnit.Percent }, { Name: "7-day", Remaining: 99 },
                  { Name: "credits", Remaining: 0, Unit: LimitUnit.Credits }] &&
                 first.Limits[0].ResetsAt == DateTimeOffset.FromUnixTimeSeconds(2000000000),
@@ -77,14 +77,14 @@ public class QuotaTests : OfflineTest
                 CanUse = r => r.Provider == "openai"
             };
             var e = await Assert.ThrowsAnyAsync<UnavailableException>(() => limited.QueryAsync("prompt"));
-            var attempt = e.Attempts.Single(a => a.Id == "openai-local");
+            var attempt = e.Attempts.Single(a => a.Id == "openai-cli");
             Assert.True(attempt.Skipped && attempt.Status == "allowance exhausted" &&
                 attempt.RetryAt == DateTimeOffset.FromUnixTimeSeconds(2000100000) &&
                 attempt.Limits?.Count == 3, "Exhausted Codex waits for the later reset of both windows");
             var cooled = new List<Attempt>();
             limited.OnAttempt = cooled.Add;
             await Assert.ThrowsAnyAsync<UnavailableException>(() => limited.QueryAsync("another prompt"));
-            Assert.True(cooled.Single(a => a.Id == "openai-local") is { Status: "allowance exhausted", Skipped: true },
+            Assert.True(cooled.Single(a => a.Id == "openai-cli") is { Status: "allowance exhausted", Skipped: true },
                 "Known Codex exhaustion is skipped until its reset");
 
             var started = new List<string>();
@@ -95,15 +95,15 @@ public class QuotaTests : OfflineTest
             fallback.OnAttemptStarting = r => started.Add(r.Id);
             var result = await fallback.QueryAsync("prompt");
             Assert.True(fallback.FetchQuota && result.Provider == "grok" &&
-                started.SequenceEqual(["grok-local"]) &&
-                result.Attempts[0] is { Id: "openai-local", Skipped: true, Status: "allowance exhausted" },
+                started.SequenceEqual(["grok-cli"]) &&
+                result.Attempts[0] is { Id: "openai-cli", Skipped: true, Status: "allowance exhausted" },
                 "Quota checks are on by default and exhausted Codex falls back without inference");
             var records = File.ReadLines(fallback.LogPath!).Select(l => JsonNode.Parse(l)!).ToArray();
             Assert.True(records[0]["kind"]?.ToString() == "quota" &&
                 records[1]["kind"]?.ToString() == "attempt" &&
                 records[1]["details"]?["status"]?.ToString() == "allowance exhausted" &&
                 records.Select(r => r["requestId"]?.ToString()).Distinct().Count() == 1 &&
-                !records.Any(r => r["kind"]?.ToString() == "start" && r["details"]?["id"]?.ToString() == "openai-local"),
+                !records.Any(r => r["kind"]?.ToString() == "start" && r["details"]?["id"]?.ToString() == "openai-cli"),
                 "Quota and skip are logged before fallback with the same request ID");
 
             Environment.SetEnvironmentVariable(QuotaTest, "unavailable");
@@ -111,18 +111,18 @@ public class QuotaTests : OfflineTest
             var unknownStarted = new List<string>();
             unknown.OnAttemptStarting = r => unknownStarted.Add(r.Id);
             var unknownResult = await unknown.QueryAsync("prompt");
-            Assert.True(unknownResult.Provider == "grok" && unknownStarted.SequenceEqual(["openai-local", "grok-local"]),
+            Assert.True(unknownResult.Provider == "grok" && unknownStarted.SequenceEqual(["openai-cli", "grok-cli"]),
                 "Unavailable quota allows normal attempts and failure still falls back");
 
             Environment.SetEnvironmentVariable(QuotaTest, "credits");
             var noCredits = (await new HerrickAI(new() { OpenAI = Cli() }).GetAvailabilityAsync()).Single();
-            var creditClient = new HerrickAI(new() { OpenAI = Cli(), AllowMetered = true });
+            var creditClient = new HerrickAI(new() { OpenAI = Cli(), AllowPayAsYouGo = true });
             // The fake exec refuses a prompt without an image. Reaching it shows the check allowed the credits.
             var tried = false;
             creditClient.OnAttemptStarting = _ => tried = true;
             await Assert.ThrowsAnyAsync<UnavailableException>(() => creditClient.QueryAsync("prompt"));
             Assert.True(noCredits.Status == "allowance exhausted" && tried,
-                "Codex credits after a full window count as metered use");
+                "Codex credits after a full window count as pay-as-you-go");
         }
         finally { Environment.SetEnvironmentVariable(QuotaTest, null); }
     }
@@ -141,8 +141,8 @@ public class QuotaTests : OfflineTest
             Environment.SetEnvironmentVariable(LimitTest, "exhausted");
             var clock = new Clock();
             var settings = name == "gemini"
-                ? new Settings { Gemini = Cli(), Ollama = new("on-device", Local: new()) }
-                : new Settings { Grok = Cli(), Ollama = new("on-device", Local: new()) };
+                ? new Settings { Gemini = Cli(), Ollama = new("on-device") }
+                : new Settings { Grok = Cli(), Ollama = new("on-device") };
             var client = new HerrickAI(settings, http) { Clock = clock };
             var started = new List<string>();
             client.OnAttemptStarting = r => started.Add(r.Id);
@@ -150,7 +150,7 @@ public class QuotaTests : OfflineTest
             var second = await client.QueryAsync("hello again");
             Assert.True(first.Provider == "ollama" && first.Attempts[0].Status == "allowance exhausted" &&
                 first.Attempts[0].Skipped && second.Attempts[0] is { Status: "allowance exhausted", Skipped: true } &&
-                started.All(id => id == "ollama-local") && File.ReadAllLines(trace).Length == 1,
+                started.All(id => id == "ollama") && File.ReadAllLines(trace).Length == 1,
                 name + " queries quota first and skips inference until the reported reset");
             Environment.SetEnvironmentVariable(LimitTest, null);
             clock.Time = DateTimeOffset.FromUnixTimeSeconds(2000000001);
@@ -172,17 +172,38 @@ public class QuotaTests : OfflineTest
     }
 
     [Fact]
-    public async Task GrokOverageIsMeteredUse()
+    public async Task GrokOverageIsPayAsYouGo()
     {
         try
         {
             Environment.SetEnvironmentVariable(LimitTest, "overage");
             var blocked = (await new HerrickAI(new() { Grok = Cli() }).GetAvailabilityAsync()).Single();
-            var overage = await new HerrickAI(new() { Grok = Cli(), AllowMetered = true }).QueryAsync("hello");
+            var overage = await new HerrickAI(new() { Grok = Cli(), AllowPayAsYouGo = true }).QueryAsync("hello");
             Assert.True(blocked.Status == "allowance exhausted" && overage.Provider == "grok",
-                "Grok pay-as-you-go overage counts as metered use");
+                "Grok's paid overage runs only with allowPayAsYouGo");
         }
         finally { Environment.SetEnvironmentVariable(LimitTest, null); }
+    }
+
+    [Fact]
+    public async Task AReserveKeepsPartOfAPlanForYou()
+    {
+        // Codex has 75% of its 5-hour window and 99% of its week left.
+        static Settings Codex(int reserve) => new() { OpenAI = new("test-model", "low", Cli: new(FakeCli.Exe, ReservePercent: reserve)) };
+        var reserved = (await new HerrickAI(Codex(80)).GetAvailabilityAsync()).Single();
+        var open = (await new HerrickAI(Codex(70)).GetAvailabilityAsync()).Single();
+        Assert.True(reserved is { IsAvailable: false, Status: "reserve reached" } &&
+            reserved.RetryAt == DateTimeOffset.FromUnixTimeSeconds(2000000000) && open.IsAvailable,
+            "A plan window down to its reserve closes the CLI until that window resets, and one above it stays open");
+
+        // Claude Code reports 75% of its 5-hour window left with each answer.
+        var claude = new HerrickAI(new() { Claude = Cli(), ReservePercent = 80 });
+        var first = await claude.QueryAsync("hello");
+        var second = await Assert.ThrowsAsync<UnavailableException>(() => claude.QueryAsync("hello again"));
+        Assert.True(first.Provider == "claude" &&
+            second.Attempts is [{ Id: "claude-cli", Status: "reserve reached", Skipped: true }] &&
+            second.RetryAt == DateTimeOffset.FromUnixTimeSeconds(2000000000),
+            "The file's reserve applies to each CLI, which stops once an answer reports it reached");
     }
 
     [Fact]

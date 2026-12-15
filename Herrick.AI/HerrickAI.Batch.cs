@@ -37,18 +37,18 @@ public sealed partial class HerrickAI
         var inputs = BatchInputs(requests, schema);
         var ids = inputs.Select(input => input.Id).ToArray();
         var requestId = NewId();
-        // Like prompts, connections that don't bill go first.
-        foreach (var connection in connections.OrderBy(c => c.Route.Metered))
+        // Batch APIs are pay-as-you-go, so they go in the order of your settings.
+        foreach (var connection in connections)
         {
             if (connection.Provider is not ApiProvider api || api is not IBatchApi batch) continue;
             ct.ThrowIfCancellationRequested();
             var route = connection.Route;
             void Report(string status, bool skipped = false, DateTimeOffset? retry = null) =>
                 Record(requestId, "batch-attempt", new Attempt(requestId, route.Id, status, skipped, route.Provider,
-                    "batch", route.Model, route.Effort, route.Metered, RetryAt: retry));
+                    "batch", route.Model, route.Effort, PayAsYouGo: true, RetryAt: retry));
 
-            // A budget can't count a batch's cost, which is known only later, so a metered batch needs allowMetered.
-            var skip = (route.Metered && !settings.AllowMetered ? "billing disabled" : ConfigSkip(route)) ??
+            // A batch's cost is known only once it's done, so a monthly budget can't hold it back.
+            var skip = ConfigSkip(route) ?? (route.MonthlyBudget != null ? "budget can't limit a batch" : null) ??
                 (CanUse?.Invoke(route) == false ? "preflight skipped" : null) ??
                 (batchCooldowns.TryGetValue(route.Id, out var until) && until > Now ? "batch cooldown" : null);
             if (skip != null)
@@ -198,7 +198,7 @@ public sealed partial class HerrickAI
                 error = "invalid batch response";
             }
             var attempt = new Attempt(requestId, route.Id, error ?? "ok", false, job.Provider, "batch",
-                answer?.Model ?? job.Model, route.Effort, route.Metered, Usage: answer?.Usage, JsonRepair: clean?.Repair);
+                answer?.Model ?? job.Model, route.Effort, PayAsYouGo: true, Usage: answer?.Usage, JsonRepair: clean?.Repair);
             Record(requestId, "batch-result", attempt, new { job.Id, customId = id, attempt });
             results.Add(new(id, error != null ? null : new Result(answer!.Text, route, answer.Model ?? job.Model,
                 [attempt], repair => file?.Write(requestId, "json", new { repair }), clean), error));

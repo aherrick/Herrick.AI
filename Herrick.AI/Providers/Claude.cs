@@ -93,7 +93,7 @@ internal sealed class ClaudeCli(Route route) : Provider(route)
         var client = new ClaudeClient(new ClaudeOptions
         {
             Model = Model, Effort = Effort is { } effort ? (ClaudeEffort?)effort : null,
-            CliPath = Route.CliPath, Timeout = call.Timeout, SystemPrompt = call.Prompt.Instructions
+            CliPath = CliPath, Timeout = call.Timeout, SystemPrompt = call.Prompt.Instructions
         });
         var parts = call.Prompt.Parts.Select(p =>
             p.ImagePath is { } path ? ClaudeContent.Image(path) : ClaudeContent.Text(p.Value!));

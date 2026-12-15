@@ -12,8 +12,9 @@ namespace Herrick.AI.Desktop.Api;
 /// An OpenAI-compatible chat endpoint, so any tool that takes a base URL can use your connections with failover.
 /// Each request is a fresh prompt: the conversation it carries is written out as that prompt. Images arrive as data
 /// URLs, and stay where they are in the conversation. A json_schema response format is enforced and checked. Tool
-/// calls are not supported. An app names itself with an X-Herrick-App header, and an answer says which connection
-/// gave it and what every attempt cost.
+/// calls are not supported. An app names itself with an X-Herrick-App header, and may send its own ai.json, as one
+/// line of JSON, in X-Herrick-Settings: its connections then answer instead of the Desktop's. An answer says which
+/// connection gave it and what every attempt cost.
 /// </summary>
 static class OpenAIEndpoints
 {
@@ -38,11 +39,13 @@ static class OpenAIEndpoints
     {
         var ct = context.RequestAborted;
         Gateway.App.Value = App(context.Request);
+        HerrickAI client;
+        try { client = gateway.For(context.Request); }
+        catch (JsonException e) { return Error(400, "The app's ai.json: " + e.Message, "invalid_request_error"); }
         var folder = Directory.CreateTempSubdirectory("herrick-ai-desktop-");
         try
         {
             var chat = await ReadAsync(context.Request, folder.FullName, ct);
-            var client = gateway.Client;
             var result = await client.QueryAsync(chat.Prompt, ct);
             var text = chat.Json ? JsonOrText(result) : result.Text;
             context.Response.Headers["x-herrick-connection"] = result.Route.Id;

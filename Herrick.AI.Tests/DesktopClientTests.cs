@@ -1,0 +1,170 @@
+using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Herrick.AI.Tests;
+
+/// <summary>The client for Herrick.AI.Desktop: what it sends, and the answers, attempts and errors it reads back.</summary>
+public class DesktopClientTests : OfflineTest
+{
+    static readonly DateTimeOffset Reset = DateTimeOffset.FromUnixTimeSeconds(2000000000);
+
+    // What the Desktop puts beside an answer or an error: every attempt, as the SDK records it.
+    static readonly Attempt[] Attempts =
+    [
+        new("r1", "openai-cli", "allowance exhausted", Skipped: true, Provider: "openai", Mode: "cli", Model: "gpt-6.1-sol",
+            RetryAt: Reset, Limits: [new("5-hour", 0, LimitUnit.Percent, Reset)]),
+        new("r1", "claude-cli", "ok", Provider: "claude", Mode: "cli", Model: "claude-reported", Effort: "medium",
+            ElapsedMilliseconds: 1200, Usage: new(10, 4, ApiEquivalentUsd: 0.001m))
+    ];
+
+    // The Desktop writes JSON as ASP.NET does, with the web defaults.
+    static HttpResponseMessage Json(HttpStatusCode status, object body) =>
+        new(status) { Content = new StringContent(JsonSerializer.Serialize(body, JsonSerializerOptions.Web)) };
+
+    static HttpResponseMessage Answer(string content, params Attempt[] attempts) => Json(HttpStatusCode.OK, new
+    {
+        id = "chatcmpl-r1", @object = "chat.completion", created = 0, model = "claude-reported",
+        choices = new[] { new { index = 0, message = new { role = "assistant", content }, finish_reason = "stop" } },
+        herrick = new { connection = "claude-cli", model = "claude-opus-5-5", attempts }
+    });
+
+    [Fact]
+    public async Task ATypedAnswerComesBackWithItsAttempts()
+    {
+        var image = Path.Combine(Folder, "front.png");
+        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        JsonNode? sent = null;
+        HttpRequestMessage? request = null;
+        using var http = new HttpClient(new Stub((req, body) =>
+        {
+            (request, sent) = (req, JsonNode.Parse(body));
+            return Answer("""{"color":"blue"}""", Attempts);
+        }));
+        var house = await new HerrickDesktop("my-app", http: http)
+            .QueryAsync<House>(new Prompt("Describe:", Part.Image(image)) { Instructions = "Be brief." });
+        Assert.True(house.Data.Color == "blue" && house.Model == "claude-reported" &&
+            house.Route is { Id: "claude-cli", Model: "claude-opus-5-5", Effort: "medium" } &&
+            house.Attempts is [{ Id: "openai-cli", Skipped: true, Limits: [{ Unit: LimitUnit.Percent }] }, { Status: "ok" }] &&
+            house.Attempts[0].Limits![0].ResetsAt == Reset && house.Usage is { TotalTokens: 14, ApiEquivalentUsd: 0.001m },
+            "A typed answer, the connection that gave it and every attempt come back as the SDK's own types");
+        var messages = sent!["messages"]!.AsArray();
+        Assert.True(request!.RequestUri == new Uri("http://localhost:7341/v1/chat/completions") &&
+            request.Headers.GetValues("X-Herrick-App").Single() == "my-app" &&
+            (string?)messages[0]!["role"] == "system" && (string?)messages[0]!["content"] == "Be brief." &&
+            (string?)messages[1]!["content"]![0]!["text"] == "Describe:" &&
+            (string?)messages[1]!["content"]![1]!["image_url"]!["url"] == "data:image/png;base64,AQID" &&
+            sent["response_format"]?["json_schema"]?["schema"]?["properties"]?["color"] != null,
+            "The request names the app, and carries the instructions, the text and image in order, and the type's schema");
+    }
+
+    [Fact]
+    public async Task NoAnswerAndBadRequestsBecomeTheSdksErrors()
+    {
+        var status = HttpStatusCode.ServiceUnavailable;
+        using var http = new HttpClient(new Stub((_, _) => status == HttpStatusCode.BadRequest
+            ? Json(status, new { error = new { message = "Send at least one message.", type = "invalid_request_error" } })
+            : Json(status, new { error = new { message = "No connection can answer now", type = "unavailable" },
+                herrick = new { attempts = Attempts[..1] } })));
+        var ai = new HerrickDesktop("my-app", http: http);
+        var unavailable = await Assert.ThrowsAsync<UnavailableException>(() => ai.QueryAsync("hello"));
+        status = HttpStatusCode.BadRequest;
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => ai.QueryAsync("hello"));
+        var unread = await Assert.ThrowsAsync<ArgumentException>(() => ai.GetAvailabilityAsync());
+        Assert.True(unavailable.Attempts is [{ Id: "openai-cli", Skipped: true }] && unavailable.RetryAt == Reset &&
+            refused.Message == "Send at least one message." && unread.Message == refused.Message,
+            "No answer throws UnavailableException with the attempts, and a refused request ArgumentException");
+
+        using var down = new HttpClient(new Stub((_, _) => throw new HttpRequestException("Connection refused")));
+        var before = DateTimeOffset.UtcNow;
+        var notRunning = await Assert.ThrowsAsync<UnavailableException>(() =>
+            new HerrickDesktop("my-app", http: down).QueryAsync("hello"));
+        var check = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            new HerrickDesktop("my-app", http: down).GetAvailabilityAsync());
+        Assert.True(notRunning.Attempts is [{ Id: "desktop", Skipped: true }] && notRunning.RetryAt >= before.AddMinutes(1) &&
+            check.Message.Contains("isn't running"),
+            "A Desktop that isn't running is a skip to try again in a minute, and its allowances can't be read");
+    }
+
+    [Fact]
+    public async Task WaitingForAvailabilitySendsAgainOnceAConnectionReopens()
+    {
+        var calls = 0;
+        using var http = new HttpClient(new Stub((_, _) => ++calls == 1
+            ? Json(HttpStatusCode.ServiceUnavailable, new { herrick = new { attempts = new[]
+                { new Attempt("r1", "claude-cli", "rate limited", Skipped: true, RetryAt: DateTimeOffset.UtcNow.AddMilliseconds(500)) } } })
+            : Answer("hello", Attempts[1])));
+        var answer = await new HerrickDesktop("my-app", http: http) { WaitForAvailability = true }.QueryAsync("hello");
+        Assert.True(answer.Text == "hello" && answer.Route.Id == "claude-cli" && calls == 2,
+            "With WaitForAvailability, a prompt nothing could take is sent again once a connection reopens");
+
+        // Task.Delay can't wait years, so a far reset still waits, until cancelled.
+        using var closed = new HttpClient(new Stub((_, _) => Json(HttpStatusCode.ServiceUnavailable, new { herrick = new
+            { attempts = new[] { new Attempt("r2", "claude-cli", "allowance exhausted", Skipped: true, RetryAt: Reset) } } })));
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new HerrickDesktop("my-app", http: closed) { WaitForAvailability = true }.QueryAsync("hello", cancel.Token));
+    }
+
+    [Fact]
+    public async Task ConnectionsComeBackAsAvailability()
+    {
+        var asked = new List<string>();
+        using var http = new HttpClient(new Stub((req, _) =>
+        {
+            asked.Add($"{req.Method} {req.RequestUri!.PathAndQuery}");
+            return Json(HttpStatusCode.OK, new[]
+            {
+                new { id = "claude-cli", provider = "claude", mode = "cli", model = "claude-opus-5-5", effort = (string?)"medium",
+                    payAsYouGo = false, allowPayAsYouGo = false, reservePercent = 25, price = (Price?)null,
+                    status = "reserve reached", retryAt = (DateTimeOffset?)Reset, checkedAt = (DateTimeOffset?)Reset,
+                    limits = new[] { new Limit("five hour", 20, LimitUnit.Percent, Reset) }, monthlyBudget = (decimal?)null,
+                    spentThisMonth = 0m },
+                new { id = "azureFoundry-api", provider = "azureFoundry", mode = "api", model = "gpt-6.1-sol", effort = (string?)null,
+                    payAsYouGo = true, allowPayAsYouGo = true, reservePercent = 0, price = (Price?)new Price(2, 10, 0.1m),
+                    status = "available", retryAt = (DateTimeOffset?)null, checkedAt = (DateTimeOffset?)null,
+                    limits = Array.Empty<Limit>(), monthlyBudget = (decimal?)149.80m, spentThisMonth = 12.5m }
+            });
+        }));
+        var connections = await new HerrickDesktop("my-app", http: http).GetAvailabilityAsync(refresh: true);
+        Assert.True(asked.SequenceEqual(["GET /api/connections?refresh=true"]) && connections is
+            [{ Route: { Id: "claude-cli", ReservePercent: 25, Effort: "medium" }, Status: "reserve reached",
+                IsAvailable: false, SpentThisMonth: null, Limits: [{ Remaining: 20 }] },
+             { Route: { Id: "azureFoundry-api", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m, Price.Input: 2 },
+                IsAvailable: true, SpentThisMonth: 12.5m }] && connections[0].RetryAt == Reset,
+            "A refresh is asked for, and each connection comes back with its allowances and budget");
+    }
+
+    [Fact]
+    public async Task TheAppsOwnSettingsGoWithEveryRequest()
+    {
+        var own = Path.Combine(Folder, "ai.json");
+        await File.WriteAllTextAsync(own, """
+            // This app's own connections, in its order
+            { "openai": { "cli": {} }, "claude": { "model": "claude-opus-5-5", "cli": { "reservePercent": 25 } }, }
+            """);
+        var sent = new List<string?>();
+        using var http = new HttpClient(new Stub((req, _) =>
+        {
+            sent.Add(req.Headers.TryGetValues("X-Herrick-Settings", out var values) ? values.Single() : null);
+            return req.RequestUri!.AbsolutePath == "/api/connections"
+                ? Json(HttpStatusCode.OK, Array.Empty<object>())
+                : Answer("hello", Attempts[1]);
+        }));
+        await new HerrickDesktop("my-app", http: http) { SettingsPath = own }.QueryAsync("hello");
+        await new HerrickDesktop("my-app", http: http) { SettingsPath = own }.GetAvailabilityAsync();
+        await new HerrickDesktop("my-app", http: http) { SettingsPath = null }.QueryAsync("hello");
+        await new HerrickDesktop("my-app", http: http) { SettingsPath = Path.Combine(Folder, "none.json") }.QueryAsync("hello");
+        const string oneLine = """{"openai":{"cli":{}},"claude":{"model":"claude-opus-5-5","cli":{"reservePercent":25}}}""";
+        Assert.True(sent is [oneLine, oneLine, null, null],
+            "The app's ai.json goes with prompts and readings as one line without its comments; without one, the Desktop's answer");
+        Assert.True(new HerrickDesktop("my-app").SettingsPath is { } found && Path.GetFileName(found) == "ai.json" &&
+            Path.IsPathFullyQualified(found) && File.Exists(found),
+            "By default, the ai.json in the working directory or beside the app");
+
+        await File.WriteAllTextAsync(own, """{ "openai": """);
+        var broken = await Assert.ThrowsAsync<JsonException>(() =>
+            new HerrickDesktop("my-app", http: http) { SettingsPath = own }.QueryAsync("hello"));
+        Assert.True(broken.Message.StartsWith(own) && sent.Count == 4, "A broken ai.json stops the prompt before it is sent");
+    }
+}

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -25,38 +26,30 @@ public class SettingsTests : OfflineTest
     public void TheSampleSettingsLoad() => _ = new HerrickAI(Settings.Load(Path.Combine(AppContext.BaseDirectory, "ai.json")));
 
     [Fact]
-    public async Task ProvidersAndModesFollowTheirJsonOrder()
+    public async Task PlansGoFirstInFileOrderThenPayAsYouGo()
     {
         var attempts = await Skips(new(Settings.Load(Write("""
             {
-              "gemini": { "model": "a", "api": { "keyEnv": "KEY", "metered": false }, "local": {} },
-              "claude": { "model": "b", "api": { "keyEnv": "KEY" }, "local": {} },
-              "openai": { "model": "c", "api": { "keyEnv": "KEY" }, "local": {} }
+              "gemini": { "model": "a", "api": { "key": "${KEY}", "allowPayAsYouGo": true }, "cli": {} },
+              "claude": { "model": "b", "api": { "key": "${KEY}" }, "cli": {} },
+              "ollama": { "model": "d" },
+              "openai": { "model": "c", "api": { "key": "${KEY}" }, "cli": {} }
             }
             """))));
-        Assert.True(attempts.Select(a => a.Id).SequenceEqual(["gemini-api", "gemini-local", "claude-api",
-            "claude-local", "openai-api", "openai-local"]),
-            "Providers follow their JSON position and omitted providers are never tried");
-        Assert.True(attempts.Count(a => a.Status == "billing disabled") == 2, "Default spending policy skips metered APIs");
+        Assert.True(attempts.Select(a => a.Id).SequenceEqual(["gemini-cli", "claude-cli", "ollama", "openai-cli",
+            "gemini-api", "claude-api", "openai-api"]),
+            "CLIs and local models go first and APIs last, each in file order, and omitted providers are never tried");
+        Assert.True(attempts.Count(a => a.Status == "pay-as-you-go not allowed") == 2,
+            "By default an API is skipped, unless it allows pay-as-you-go itself");
 
         attempts = await Skips(new(Settings.Load(Write("""
             {
-              "gemini": { "model": "a", "local": {} },
-              "openai": { "model": "b", "api": { "keyEnv": "KEY" } },
-              "grok": { "model": "c", "local": {} }
+              "grok": { "model": "a", "api": { "key": "${KEY}" }, "cli": {} },
+              "gemini": { "model": "b", "cli": {}, "api": { "key": "${KEY}" } }
             }
             """))));
-        Assert.True(attempts.Select(a => a.Id).SequenceEqual(["gemini-local", "openai-api", "grok-local"]),
-            "Top-to-bottom JSON order applies across CLI and API connections");
-
-        attempts = await Skips(new(Settings.Load(Write("""
-            {
-              "grok": { "model": "a", "local": {}, "api": { "keyEnv": "KEY", "metered": false } },
-              "gemini": { "model": "b", "api": { "keyEnv": "KEY", "metered": false }, "local": {} }
-            }
-            """))));
-        Assert.True(attempts.Select(a => a.Id).SequenceEqual(["grok-local", "grok-api", "gemini-api", "gemini-local"]),
-            "Moving providers and modes in JSON changes their attempt sequence");
+        Assert.True(attempts.Select(a => a.Id).SequenceEqual(["grok-cli", "gemini-cli", "grok-api", "gemini-api"]),
+            "Moving providers changes the order, and a provider's cli comes before its api wherever each is written");
     }
 
     [Fact]
@@ -67,62 +60,139 @@ public class SettingsTests : OfflineTest
               "timeoutSeconds": 7,
               "openai": {
                 "model": "shared",
-                "api": { "keyEnv": "TEST_KEY" },
-                "local": { "model": "custom", "effort": "high" }
+                "api": { "key": "${TEST_KEY}" },
+                "cli": { "model": "custom", "effort": "high" }
               },
-              "claude": { "model": "shared", "effort": "low", "local": {} }
+              "claude": { "model": "shared", "effort": "low", "cli": {} }
             }
             """));
         var seen = new List<Route>();
         var attempts = await Skips(new(settings) { CanUse = r => { seen.Add(r); return false; } });
-        Assert.True(settings.TimeoutSeconds == 7 && !settings.AllowMetered &&
-            attempts[0] is { Model: "shared", Effort: null, Status: "billing disabled", Metered: true } &&
-            seen is [{ Model: "custom", Effort: "high", Metered: false },
-                { Model: "shared", Effort: "low", Id: "claude-local" }],
-            "Shared settings, overrides, omitted modes and safe defaults");
+        Assert.True(settings.TimeoutSeconds == 7 && !settings.AllowPayAsYouGo && settings.ReservePercent == 0 &&
+            attempts[^1] is { Id: "openai-api", Model: "shared", Effort: null, Status: "pay-as-you-go not allowed",
+                PayAsYouGo: true } &&
+            seen is [{ Id: "openai-cli", Model: "custom", Effort: "high", PayAsYouGo: false, AllowPayAsYouGo: false },
+                { Id: "claude-cli", Model: "shared", Effort: "low", ReservePercent: 0 }],
+            "Shared settings, overrides, omitted connections and safe defaults");
     }
 
     [Fact]
-    public async Task PricesAndBudgetsAreRead()
+    public async Task PricesBudgetsAndReservesAreRead()
     {
-        var settings = Settings.Load(Write("""
+        // The fake CLI stands in for Gemini's, whose allowance is checked.
+        var settings = Settings.Load(Write($$"""
             {
+              "reservePercent": 10,
               "openai": { "model": "gpt", "price": { "input": 2, "output": 10, "cachedInput": 0.5 },
-                "api": { "keyEnv": "KEY", "monthlyBudget": 149.80 } },
-              "ollama": { "model": "llama", "price": { "input": 2, "output": 10 },
-                "local": { "price": { "input": 1, "output": 1 } } },
-              "claude": { "model": "opus", "api": { "keyEnv": "KEY" } }
+                "api": { "key": "${KEY}", "allowPayAsYouGo": true, "monthlyBudget": 149.80 } },
+              "claude": { "model": "opus", "api": { "key": "${KEY}" },
+                "cli": { "reservePercent": 25, "price": { "input": 1, "output": 1 } } },
+              "azureFoundry": { "model": "gpt-6.1-sol", "api": { "key": "${KEY}", "endpoint": "https://x.invalid/openai/v1/" } },
+              "ollama": { "model": "llama" },
+              "gemini": { "model": "gemini", "cli": { "cliPath": {{JsonSerializer.Serialize(FakeCli.Exe)}} } }
             }
             """));
         // Availability lists every connection without sending anything.
         var routes = (await new HerrickAI(settings).GetAvailabilityAsync()).Select(a => a.Route).ToArray();
         Assert.True(routes is [
-                { Id: "openai-api", Metered: true, MonthlyBudget: 149.80m, Price: { Input: 2, Output: 10, CachedInput: 0.5m } },
-                { Id: "ollama-local", MonthlyBudget: null, Price: { Input: 1, Output: 1, CachedInput: null } },
-                { Id: "claude-api", MonthlyBudget: null, Price: null }],
-            "Prices per million tokens and a monthly budget in dollars, with a mode's price over the provider's");
+                { Id: "claude-cli", ReservePercent: 25, MonthlyBudget: null, Price: { Input: 1, Output: 1, CachedInput: null } },
+                { Id: "ollama", Mode: "local", PayAsYouGo: false, ReservePercent: 0, Price: null },
+                { Id: "gemini-cli", ReservePercent: 10, Price: null },
+                { Id: "openai-api", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m, ReservePercent: 0,
+                    Price: { Input: 2, Output: 10, CachedInput: 0.5m } },
+                { Id: "claude-api", AllowPayAsYouGo: false, Price: null },
+                { Id: "azureFoundry-api", Price: { Input: 2, Output: 10, CachedInput: 0.10m } }],
+            "Prices per million tokens, a connection's over the provider's, known models' prices, budgets and reserves");
+    }
+
+    [Fact]
+    public void SettingsFromVersionOneSayWhatToChange()
+    {
+        var error = Assert.Throws<JsonException>(() => Settings.Load(Write("""
+            {
+              "allowMetered": false,
+              "claude": { "model": "a", "local": {} },
+              "ollama": { "model": "b", "local": { "endpoint": "http://localhost:11434" } },
+              "azureFoundry": { "model": "c",
+                "api": { "keyEnv": "FOUNDRY_KEY", "endpointEnv": "FOUNDRY_URL", "metered": true } },
+              "grok": { "model": "d", "api": { "keyEnv": "xai-not a variable" } }
+            }
+            """)));
+        Assert.True(new[] { "allowMetered: rename it to allowPayAsYouGo", "claude.local: rename it to cli",
+                "ollama.local: move what is inside it up into ollama",
+                "azureFoundry.api.keyEnv: replace it with \"key\": \"${FOUNDRY_KEY}\"",
+                "azureFoundry.api.endpointEnv: replace it with \"endpoint\": \"${FOUNDRY_URL}\"",
+                "azureFoundry.api.metered: remove it", "grok.api.keyEnv: replace it with \"key\": \"${NAME}\"" }
+            .All(error.Message.Contains) && !error.Message.Contains("xai-not"),
+            "An ai.json from Herrick.AI 1 lists every setting to change and how, without repeating what isn't a name");
+    }
+
+    [Fact]
+    public async Task KeysComeFromVariablesOrTheFile()
+    {
+        var keys = new List<string?>();
+        using var http = new HttpClient(new Stub((req, _) =>
+        {
+            keys.Add(req.Headers.Authorization?.Parameter);
+            return new(HttpStatusCode.InternalServerError);
+        }));
+        var path = Path.Combine(Folder, "logs");
+        // Comments and trailing commas are allowed.
+        var client = new HerrickAI(Settings.Load(Write($$"""
+            // Test settings.
+            {
+              "allowPayAsYouGo": true, // every API may run
+              "logToFile": true,
+              "logDirectory": {{JsonSerializer.Serialize(path)}},
+              "grok": { "model": "a", "api": { "key": "${{{Key}}}" } },
+              "openai": { "model": "b", "api": { "key": "literal-test-key" } },
+              "claude": { "model": "c", "api": { "key": "${HERRICK_AI_UNSET_TEST_KEY}" } },
+            }
+            """)), http);
+        var attempts = (await Assert.ThrowsAsync<UnavailableException>(() => client.QueryAsync("hi"))).Attempts;
+        var route = (await client.GetAvailabilityAsync()).Single(a => a.Route.Id == "openai-api").Route;
+        // A skip is known at once. What may cost money is sent after it, once nothing else can answer.
+        Assert.True(keys.SequenceEqual(["offline", "literal-test-key"]) &&
+            attempts.Select(a => $"{a.Id}:{a.Status}").SequenceEqual(
+                ["claude-api:key unavailable", "grok-api:HTTP 500", "openai-api:HTTP 500"]),
+            "A key is read from ${NAME} when it's needed, or written in the file, and a missing one skips its API");
+        Assert.True(!route.ToString().Contains("literal-test-key") &&
+            !JsonSerializer.Serialize(route).Contains("literal-test-key") &&
+            !File.ReadAllText(client.LogPath!).Contains("literal-test-key"),
+            "A key never shows in a route, its JSON or the log");
     }
 
     [Theory]
-    [InlineData("""{"grok":{"model":"a","local":{}},"grok":{"model":"b","local":{}}}""", "Reject duplicate provider")]
-    [InlineData("""{"unknown":{"model":"a","local":{}}}""", "Reject unknown provider")]
-    [InlineData("""{"azureFoundry":{"model":"a","local":{}}}""", "Reject local Foundry")]
-    [InlineData("""{"azureFoundry":{"model":"a","api":{"keyEnv":"KEY"}}}""", "Require Foundry endpoint")]
-    [InlineData("""{"openai":{"model":"a","api":{}}}""", "Require API key variable")]
-    [InlineData("""{"gemini":{"model":"a","local":{"enabld":false}}}""", "Reject misspelled setting")]
-    [InlineData("""{"gemini":{"model":"a","enabled":false,"local":{}}}""", "Reject removed provider enabled setting")]
-    [InlineData("""{"gemini":{"model":"a","local":{"enabled":true}}}""", "Reject removed local enabled setting")]
-    [InlineData("""{"gemini":{"model":"a","api":{"keyEnv":"KEY","enabled":false}}}""", "Reject removed API enabled setting")]
-    [InlineData("""{"routes":[{"id":"old","provider":"openai","mode":"local","model":"a","effort":"low","funding":"included"}]}""", "Reject route arrays")]
-    [InlineData("""{"gemini":{"model":"a","local":{}},"routes":[]}""", "Reject route arrays alongside providers")]
-    [InlineData("""{"routing":"random","gemini":{"model":"a","local":{}}}""", "Reject removed routing strategies")]
-    [InlineData("""{"gemini":{"model":"a","local":{"order":1}}}""", "Reject removed numeric priorities")]
-    [InlineData("""{"gemini":{"model":"a","local":{"funding":"free"}}}""", "Reject removed funding setting")]
-    [InlineData("""{"gemini":{"model":"a","effort":"high; rm","local":{}}}""", "Reject effort that is not a plain word")]
-    [InlineData("""{"openai":{"model":"a","price":{"input":1,"output":1},"api":{"keyEnv":"KEY","monthlyBudget":-1}}}""", "Reject a negative budget")]
-    [InlineData("""{"openai":{"model":"a","api":{"keyEnv":"KEY","monthlyBudget":5}}}""", "Reject a budget without a price to count it")]
-    [InlineData("""{"openai":{"model":"a","price":{"input":-1,"output":1},"local":{}}}""", "Reject a negative price")]
-    [InlineData("""{"openai":{"model":"a","local":{"price":{"input":1}}}}""", "Reject a price without an output price")]
+    [InlineData("""{"grok":{"model":"a","cli":{}},"grok":{"model":"b","cli":{}}}""", "Reject duplicate provider")]
+    [InlineData("""{"unknown":{"model":"a","cli":{}}}""", "Reject unknown provider")]
+    [InlineData("""{"azureFoundry":{"model":"a","cli":{}}}""", "Reject a Foundry CLI")]
+    [InlineData("""{"azureFoundry":{"model":"a","api":{"key":"${KEY}"}}}""", "Require Foundry endpoint")]
+    [InlineData("""{"openai":{"model":"a","api":{}}}""", "Require an API key")]
+    [InlineData("""{"openai":{"model":"a","api":{"key":" "}}}""", "Reject a blank API key")]
+    [InlineData("""{"gemini":{"model":"a"}}""", "Require a cli or api")]
+    [InlineData("""{"gemini":{"model":"a","cli":{"enabld":false}}}""", "Reject misspelled setting")]
+    [InlineData("""{"gemini":{"model":"a","enabled":false,"cli":{}}}""", "Reject removed provider enabled setting")]
+    [InlineData("""{"gemini":{"model":"a","cli":{"enabled":true}}}""", "Reject removed cli enabled setting")]
+    [InlineData("""{"gemini":{"model":"a","api":{"key":"${KEY}","enabled":false}}}""", "Reject removed API enabled setting")]
+    [InlineData("""{"routes":[{"id":"old","provider":"openai","mode":"cli","model":"a","effort":"low","funding":"included"}]}""", "Reject route arrays")]
+    [InlineData("""{"gemini":{"model":"a","cli":{}},"routes":[]}""", "Reject route arrays alongside providers")]
+    [InlineData("""{"routing":"random","gemini":{"model":"a","cli":{}}}""", "Reject removed routing strategies")]
+    [InlineData("""{"gemini":{"model":"a","cli":{"order":1}}}""", "Reject removed numeric priorities")]
+    [InlineData("""{"gemini":{"model":"a","cli":{"funding":"free"}}}""", "Reject removed funding setting")]
+    [InlineData("""{"gemini":{"model":"a","effort":"high; rm","cli":{}}}""", "Reject effort that is not a plain word")]
+    [InlineData("""{"openai":{"model":"a","price":{"input":1,"output":1},"api":{"key":"${KEY}","allowPayAsYouGo":true,"monthlyBudget":-1}}}""", "Reject a negative budget")]
+    [InlineData("""{"openai":{"model":"a","api":{"key":"${KEY}","allowPayAsYouGo":true,"monthlyBudget":5}}}""", "Reject a budget without a price to count it")]
+    [InlineData("""{"openai":{"model":"gpt-6.1-sol","api":{"key":"${KEY}","monthlyBudget":5}}}""", "Reject a budget that pay-as-you-go doesn't allow")]
+    [InlineData("""{"openai":{"model":"a","price":{"input":-1,"output":1},"cli":{}}}""", "Reject a negative price")]
+    [InlineData("""{"openai":{"model":"a","cli":{"price":{"input":1}}}}""", "Reject a price without an output price")]
+    [InlineData("""{"claude":{"model":"a","cli":{"reservePercent":101}}}""", "Reject a reserve over 100%")]
+    [InlineData("""{"reservePercent":-1,"claude":{"model":"a","cli":{}}}""", "Reject a negative reserve")]
+    [InlineData("""{"claude":{"model":"a","api":{"key":"${KEY}","reservePercent":10}}}""", "Reject a reserve on an API")]
+    [InlineData("""{"ollama":{"model":"auto"}}""", "Reject the removed auto model")]
+    [InlineData("""{"foundryLocal":{"model":"AUTO","endpoint":"http://localhost:5272"}}""", "Reject auto in any case")]
+    [InlineData("""{"ollama":{}}""", "Require a local model")]
+    [InlineData("""{"ollama":{"model":"a","cli":{}}}""", "Reject a cli for a local model")]
+    [InlineData("""{"ollama":{"model":"a","endpoint":"http://example.com:11434"}}""", "Reject a local server elsewhere")]
     public void BadSettingsAreRefused(string json, string reason)
     {
         var path = Write(json);
@@ -140,7 +210,7 @@ public class SettingsTests : OfflineTest
             [{ Lifetime: ServiceLifetime.Singleton, ImplementationInstance: HerrickAI }],
             "AddHerrickAI registers one shared client, and a second call keeps the first");
         var path = Path.Combine(Folder, "injected.json");
-        File.WriteAllText(path, """{ "gemini": { "model": "test-model", "local": {} } }""");
+        File.WriteAllText(path, """{ "gemini": { "model": "test-model", "cli": {} } }""");
         Assert.True(new ServiceCollection().AddHerrickAI(path).Any(d => d.ImplementationInstance is HerrickAI),
             "AddHerrickAI reads a settings file");
         Assert.ThrowsAny<FileNotFoundException>(() => new ServiceCollection().AddHerrickAI(Path.Combine(Folder, "missing.json")));

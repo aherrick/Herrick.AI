@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Herrick.AI.Desktop.Data;
 using Herrick.AI.Desktop.Services;
 using Microsoft.AspNetCore.Builder;
@@ -29,9 +30,19 @@ static class DashboardEndpoints
             await poller.CheckAsync(ct);
             return Results.NoContent();
         });
-        // Fresh readings for apps, in the order tried. Free checks over a minute old run first.
-        app.MapGet("/api/connections", async (Gateway gateway, UsageDb db, CancellationToken ct) =>
-            (await gateway.Client.GetAvailabilityAsync(ct: ct)).Select(c => Connection(c, db)));
+        // Fresh readings for apps, in the order tried, of the app's own connections when it sends its ai.json. Free
+        // checks over a minute old run first, or all of them with refresh.
+        app.MapGet("/api/connections", async (HttpContext context, Gateway gateway, UsageDb db, bool? refresh,
+            CancellationToken ct) =>
+        {
+            HerrickAI client;
+            try { client = gateway.For(context.Request); }
+            catch (JsonException e)
+            {
+                return Results.BadRequest(new { error = new { message = "The app's ai.json: " + e.Message } });
+            }
+            return Results.Ok((await client.GetAvailabilityAsync(refresh == true, ct)).Select(c => Connection(c, db)));
+        });
         // What a connection spent this month in all, as its billing shows it, such as with another computer's use. The
         // readings are checked again, so the dashboard shows at once whether the budget is spent.
         app.MapPost("/api/spending", async (Spending spending, Gateway gateway, UsageDb db, Poller poller, CancellationToken ct) =>
@@ -70,9 +81,9 @@ static class DashboardEndpoints
 
     static object Connection(Availability c, UsageDb db) => new
     {
-        id = c.Route.Id, c.Route.Provider, c.Route.Mode, c.Route.Model, c.Route.Effort, c.Route.Metered,
-        c.Status, c.RetryAt, c.CheckedAt, c.Limits, c.Route.MonthlyBudget,
-        spentThisMonth = db.SpentThisMonth(c.Route.Id)
+        id = c.Route.Id, c.Route.Provider, c.Route.Mode, c.Route.Model, c.Route.Effort, c.Route.PayAsYouGo,
+        c.Route.AllowPayAsYouGo, c.Route.ReservePercent, c.Route.Price, c.Status, c.RetryAt, c.CheckedAt, c.Limits,
+        c.Route.MonthlyBudget, spentThisMonth = db.SpentThisMonth(c.Route.Id)
     };
 
     static string Page()

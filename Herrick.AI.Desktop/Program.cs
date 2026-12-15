@@ -2,6 +2,7 @@ using Herrick.AI.Desktop.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Velopack;
 
 namespace Herrick.AI.Desktop;
 
@@ -11,6 +12,11 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        // First, as Velopack requires: the installer runs the app to install, update and uninstall it, and a downloaded
+        // update is installed here. Uninstalling takes the app out of Start with Windows. Your data folder stays.
+        VelopackApp.Build()
+            .OnBeforeUninstallFastCallback(_ => { if (StartWithWindows.IsOn) StartWithWindows.Set(false); })
+            .Run();
         ApplicationConfiguration.Initialize();
         WebApplication app;
         try { app = Server.Build(args); }
@@ -28,7 +34,7 @@ static class Program
         catch (Exception e) { return Fail(e); }
         if (options.Tray)
             Application.Run(new Tray(options, app.Services.GetRequiredService<Gateway>(),
-                app.Services.GetRequiredService<Poller>()));
+                app.Services.GetRequiredService<Poller>(), app.Services.GetRequiredService<Updates>()));
         else
             app.WaitForShutdown();
         app.StopAsync().GetAwaiter().GetResult();

@@ -3,14 +3,14 @@ using System.Text.Json.Nodes;
 namespace Herrick.AI.Tests;
 
 /// <summary>
-/// Prices fill in the costs a provider leaves out, and a monthly budget lets a metered connection run without
-/// allowMetered until it is spent.
+/// Prices fill in the costs a provider leaves out, and a monthly budget lets a pay-as-you-go connection spend until
+/// it is used up.
 /// </summary>
 public class BudgetTests : OfflineTest
 {
-    /// <summary>A metered API connection with a monthly budget, and the price it needs to count what it spends.</summary>
-    static ProviderSettings Budgeted(decimal budget) =>
-        new("test-model", "low", Api: new(Key, MonthlyBudget: budget), Price: new(Input: 2, Output: 10));
+    /// <summary>An API connection with a monthly budget, and the price it needs to count what it spends.</summary>
+    static ProviderSettings Budgeted(decimal budget) => new("test-model", "low",
+        Api: new(Var(Key), AllowPayAsYouGo: true, MonthlyBudget: budget), Price: new(Input: 2, Output: 10));
 
     static Stub Never() => new((_, _) => throw new Exception("Unexpected request"));
 
@@ -24,11 +24,15 @@ public class BudgetTests : OfflineTest
         var price = new Price(Input: 2, Output: 10, CachedInput: 0.5m);
         // 600 × $2 + 400 × $0.50 + 200 × $10, per million tokens.
         const decimal Cost = 0.0034m;
-        var plan = await new HerrickAI(new() { OpenAI = Api() with { Price = price } }, http).QueryAsync("hello");
-        var metered = await new HerrickAI(new() { OpenAI = Api(metered: true) with { Price = price }, AllowMetered = true }, http)
+        var api = await new HerrickAI(new() { OpenAI = Api() with { Price = price } }, http).QueryAsync("hello");
+        Assert.True(api.Usage is { CostUsd: Cost, ApiEquivalentUsd: null }, "What a pay-as-you-go answer cost");
+        // The same at gpt-6.1-sol's list price, which is built in: $2, $0.10 cached and $10.
+        var known = await new HerrickAI(new() { OpenAI = new("gpt-6.1-sol", "low", Api: new(Var(Key), AllowPayAsYouGo: true)) }, http)
             .QueryAsync("hello");
-        Assert.True(plan.Usage is { ApiEquivalentUsd: Cost, CostUsd: null }, "What a plan's answer would have cost");
-        Assert.True(metered.Usage is { CostUsd: Cost, ApiEquivalentUsd: null }, "What a metered answer cost");
+        Assert.True(known.Usage is { CostUsd: 0.00324m }, "A well-known model's list price needs no settings");
+        // Grok's CLI reports 10 tokens in, and 5 out with 2 more spent thinking: 10 × $2 + 7 × $10, per million tokens.
+        var plan = await new HerrickAI(new() { Grok = Cli() with { Price = price } }).QueryAsync("hello");
+        Assert.True(plan.Usage is { ApiEquivalentUsd: 0.00009m, CostUsd: null }, "What a plan's answer would have cost");
     }
 
     [Fact]
@@ -43,7 +47,7 @@ public class BudgetTests : OfflineTest
     }
 
     [Fact]
-    public async Task WithMoneyLeftAMeteredConnectionRunsWithoutAllowMetered()
+    public async Task WithMoneyLeftABudgetedConnectionAnswers()
     {
         using var http = new HttpClient(new Stub((_, _) => Ok(Good)));
         var asked = new List<string>();
@@ -52,8 +56,8 @@ public class BudgetTests : OfflineTest
             SpentThisMonth = route => { asked.Add(route.Id); return 4.99m; }
         };
         var result = await client.QueryAsync("hello");
-        Assert.True(result.Provider == "openai" && result.Attempts is [{ Status: "ok", Metered: true }] &&
-            asked.Contains("openai-api"), "A budget with money left lets a metered connection answer");
+        Assert.True(result.Provider == "openai" && result.Attempts is [{ Status: "ok", PayAsYouGo: true }] &&
+            asked.Contains("openai-api"), "A budget with money left lets a pay-as-you-go connection answer");
     }
 
     [Fact]
@@ -82,12 +86,11 @@ public class BudgetTests : OfflineTest
     [Fact]
     public async Task PlansGoBeforeABudget()
     {
-        using var http = new HttpClient(new Stub((req, _) =>
-            req.RequestUri!.Host == "api.x.ai" ? Ok(Good) : throw new Exception("The budget went first")));
-        var result = await new HerrickAI(new() { OpenAI = Budgeted(5), Grok = Api() }, http) { SpentThisMonth = _ => 0 }
+        using var http = new HttpClient(Never());
+        var result = await new HerrickAI(new() { OpenAI = Budgeted(5), Grok = Cli() }, http) { SpentThisMonth = _ => 0 }
             .QueryAsync("hello");
-        Assert.True(result.Provider == "grok" && result.Attempts is [{ Id: "grok-api", Status: "ok" }],
-            "A connection that doesn't bill goes before a budget, wherever it is written");
+        Assert.True(result.Provider == "grok" && result.Attempts is [{ Id: "grok-cli", Status: "ok" }],
+            "A plan goes before a budget, wherever it is written");
     }
 
     [Fact]

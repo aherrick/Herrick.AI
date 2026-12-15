@@ -66,10 +66,13 @@ public abstract class OfflineTest : IDisposable
 
     protected static HttpResponseMessage Ok(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body) };
 
-    /// <summary>An API connection with the fake key.</summary>
-    protected static ProviderSettings Api(bool metered = false, string? endpoint = null) =>
-        new("test-model", "low", Api: new(Key, endpoint, metered));
+    /// <summary>How a setting names an environment variable: ${NAME}.</summary>
+    protected static string Var(string name) => "${" + name + "}";
 
-    /// <summary>A local connection whose CLI is the fake one.</summary>
-    protected static ProviderSettings Cli() => new("test-model", "low", Local: new(FakeCli.Exe));
+    /// <summary>An API connection with the fake key, allowed to run unless told to follow the settings' allowPayAsYouGo.</summary>
+    protected static ProviderSettings Api(bool? allowPayAsYouGo = true, string? endpoint = null) =>
+        new("test-model", "low", Api: new(Var(Key), endpoint, AllowPayAsYouGo: allowPayAsYouGo));
+
+    /// <summary>A CLI connection whose CLI is the fake one.</summary>
+    protected static ProviderSettings Cli() => new("test-model", "low", Cli: new(FakeCli.Exe));
 }

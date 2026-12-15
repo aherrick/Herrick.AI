@@ -11,6 +11,10 @@ internal abstract class Provider(Route route)
     public Route Route { get; } = route;
     protected string Model => Route.Model;
     protected string? Effort => Route.Effort;
+    /// <summary>The CLI path in the settings, with any ${NAME} filled in, or null for the usual one.</summary>
+    protected string? CliPath => Variables.Expand(Route.CliPath) is { Length: > 0 } path ? path : null;
+    /// <summary>The endpoint in the settings, with any ${NAME} filled in, or null for the usual one.</summary>
+    protected string? Endpoint => Variables.Expand(Route.Endpoint) is { Length: > 0 } url ? url : null;
 
     public abstract Task<Reply> SendAsync(Call call, CancellationToken ct);
 
@@ -18,13 +22,13 @@ internal abstract class Provider(Route route)
     public static Provider Create(Route route) => (route.Provider, route.Mode) switch
     {
         ("openai", "api") => new OpenAIApi(route),
-        ("openai", "local") => new CodexCli(route),
+        ("openai", "cli") => new CodexCli(route),
         ("claude", "api") => new ClaudeApi(route),
-        ("claude", "local") => new ClaudeCli(route),
+        ("claude", "cli") => new ClaudeCli(route),
         ("gemini", "api") => new GeminiApi(route),
-        ("gemini", "local") => new GeminiCli(route),
+        ("gemini", "cli") => new GeminiCli(route),
         ("grok", "api") => new GrokApi(route),
-        ("grok", "local") => new GrokCli(route),
+        ("grok", "cli") => new GrokCli(route),
         ("azureFoundry", "api") => new AzureFoundryApi(route),
         ("ollama", "local") => new OllamaServer(route),
         ("foundryLocal", "local") => new FoundryLocalServer(route),
@@ -39,7 +43,7 @@ internal interface IQuotaCheck
     Task<Quota?> ReadQuotaAsync(Call call, CancellationToken ct);
 }
 
-/// <summary>A cloud API reached with a key from an environment variable. Its rate-limit headers report allowance.</summary>
+/// <summary>A cloud API reached with a key. Its rate-limit headers report allowance.</summary>
 internal abstract class ApiProvider(Route route) : Provider(route)
 {
     protected abstract string Url(Call call);
@@ -61,12 +65,12 @@ internal abstract class LocalServer : Provider
 {
     protected LocalServer(Route route) : base(route)
     {
-        if (route.Endpoint != null && Server(route.Endpoint) == null)
-            throw new ArgumentException("A local model server needs a loopback HTTP(S) URL.");
+        if (route.Endpoint != null && Server(Endpoint) == null)
+            throw new ArgumentException($"{route.Id} needs an endpoint on this machine, such as http://localhost:11434.");
     }
 
     /// <summary>The server's base URL, or null unless the endpoint is a loopback HTTP(S) URL.</summary>
-    protected static string? Server(string endpoint) =>
+    protected static string? Server(string? endpoint) =>
         Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) && uri.IsLoopback && uri.Scheme is "http" or "https" &&
         uri.UserInfo == "" && uri.Query == "" && uri.Fragment == "" && uri.AbsolutePath.TrimEnd('/') is "" or "/v1"
             ? uri.GetLeftPart(UriPartial.Authority) : null;

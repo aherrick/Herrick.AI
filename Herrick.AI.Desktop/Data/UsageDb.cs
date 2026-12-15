@@ -64,6 +64,20 @@ sealed class UsageDb
         // A database from before apps were recorded gets the column.
         if (Query("SELECT 1 FROM pragma_table_info('attempts') WHERE name = 'app'", _ => 1).Count == 0)
             Run(db, "ALTER TABLE attempts ADD COLUMN app TEXT");
+        // Herrick.AI 2 renamed the connections on this machine, so their history follows them. The pay-as-you-go
+        // column keeps its old name, metered.
+        if (Query("PRAGMA user_version", row => row.GetInt64(0))[0] < 1)
+        {
+            using var transaction = db.BeginTransaction();
+            foreach (var (old, renamed) in new[] { ("claude-local", "claude-cli"), ("openai-local", "openai-cli"),
+                ("gemini-local", "gemini-cli"), ("grok-local", "grok-cli"), ("ollama-local", "ollama"),
+                ("foundryLocal-local", "foundryLocal") })
+                foreach (var table in new[] { "attempts", "limits", "spent_elsewhere" })
+                    Run(db, $"UPDATE OR IGNORE {table} SET connection = $new WHERE connection = $old",
+                        ("$new", renamed), ("$old", old));
+            Run(db, "PRAGMA user_version = 1");
+            transaction.Commit();
+        }
     }
 
     /// <summary>Why the last save or spending check failed, until a save succeeds.</summary>
@@ -77,7 +91,7 @@ sealed class UsageDb
         """,
         ("$at", Time(DateTimeOffset.UtcNow)), ("$request", attempt.RequestId), ("$app", app), ("$connection", attempt.Id),
         ("$model", attempt.Model), ("$status", attempt.Status), ("$skipped", attempt.Skipped),
-        ("$metered", attempt.Metered), ("$elapsed", attempt.ElapsedMilliseconds),
+        ("$metered", attempt.PayAsYouGo), ("$elapsed", attempt.ElapsedMilliseconds),
         ("$input", attempt.Usage?.InputTokens), ("$output", attempt.Usage?.OutputTokens),
         ("$cached", attempt.Usage?.CachedInputTokens), ("$thinking", attempt.Usage?.ThinkingTokens),
         ("$cost", (double?)attempt.Usage?.CostUsd), ("$value", (double?)attempt.Usage?.ApiEquivalentUsd)));

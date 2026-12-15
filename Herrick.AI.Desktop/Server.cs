@@ -42,6 +42,8 @@ static class Server
         builder.Services.AddSingleton(services => new Gateway(SettingsFile(folder), services.GetRequiredService<UsageDb>()));
         builder.Services.AddSingleton<Poller>();
         builder.Services.AddHostedService(services => services.GetRequiredService<Poller>());
+        builder.Services.AddSingleton<Updates>();
+        builder.Services.AddHostedService(services => services.GetRequiredService<Updates>());
 
         var app = builder.Build();
         // Pages open in the browser can send requests here too. Only the dashboard's own may.

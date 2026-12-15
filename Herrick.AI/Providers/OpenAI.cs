@@ -106,7 +106,7 @@ internal sealed class OpenAIApi(Route route) : ResponsesApi(route, "https://api.
 internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
 {
     // Codex on the PATH, or else the copy in OpenAI's VS Code extension, which shares its sign-in.
-    string Exe => Route.CliPath ?? (Call.OnPath("codex") == null ? InVsCode() : null) ?? "codex";
+    string Exe => CliPath ?? (Call.OnPath("codex") == null ? InVsCode() : null) ?? "codex";
 
     /// <summary>The newest codex in OpenAI's extension for VS Code or VS Code Insiders, or null.</summary>
     static string? InVsCode()
