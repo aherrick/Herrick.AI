@@ -115,6 +115,21 @@ internal sealed class ClaudeCli(Route route) : Provider(route)
         }
     }
 
-    static Limit[]? Windows(ClaudeRateLimits? limits) => limits?.Windows.Select(w => new Limit(w.Key.Replace('_', ' '),
-        Math.Clamp((1 - w.Value.Utilization) * 100, 0, 100), LimitUnit.Percent, w.Value.ResetsAt)).ToArray();
+    // Rounded as Gemini's are, so 0.57 used reads 43% left and not 43.00000000000001.
+    static Limit[]? Windows(ClaudeRateLimits? limits) => limits?.Windows.Select(w => new Limit(WindowName(w.Key),
+        Math.Round(Math.Clamp((1 - w.Value.Utilization) * 100, 0, 100), 2), LimitUnit.Percent,
+        w.Value.ResetsAt)).ToArray();
+
+    // Claude Code names a window's length in words, as in five_hour, seven_day and seven_day_opus, a week of one model.
+    static readonly (string Words, TimeSpan Length)[] Lengths =
+        [("five_hour", TimeSpan.FromHours(5)), ("seven_day", TimeSpan.FromDays(7))];
+
+    // As every provider's windows are named: 5-hour, 7-day, 7-day opus.
+    static string WindowName(string key)
+    {
+        foreach (var (words, length) in Lengths)
+            if (key.StartsWith(words, StringComparison.Ordinal))
+                return Limit.Window(length) + key[words.Length..].Replace('_', ' ');
+        return key.Replace('_', ' ');
+    }
 }

@@ -79,7 +79,9 @@ public enum LimitUnit
 }
 
 /// <summary>One allowance as its provider last reported it, such as a plan window or an API rate limit.</summary>
-/// <param name="Name">What the provider calls it, such as "5-hour" or "requests".</param>
+/// <param name="Name">The same for every provider: a plan's window by its length, such as "5-hour" or "7-day", followed by
+/// the models it's for when it's for only some, as in "7-day opus"; "credits"; or an API's "requests", "tokens",
+/// "input tokens" or "output tokens". A plan that doesn't say how long its window is, like Grok's, is "plan".</param>
 /// <param name="Remaining">How much is left, in <paramref name="Unit"/>.</param>
 /// <param name="Unit">What it counts.</param>
 /// <param name="ResetsAt">When it starts over, if the provider said.</param>
@@ -87,6 +89,12 @@ public sealed record Limit(string Name, double Remaining, LimitUnit Unit, DateTi
 {
     // Credits pay for overage. Running out of them does not close the plan's own windows.
     internal bool Exhausted => Unit != LimitUnit.Credits && Remaining <= 0;
+
+    // A plan's window by its length, however its provider names it: 5-hour, 7-day, or 90-minute.
+    internal static string Window(TimeSpan length) =>
+        length.TotalMinutes % 1440 == 0 ? $"{length.TotalDays:0}-day"
+        : length.TotalMinutes % 60 == 0 ? $"{length.TotalHours:0}-hour"
+        : $"{length.TotalMinutes:0}-minute";
 
     // Providers report a reset as a time, or as a delay such as 1m20s or 500ms.
     internal static DateTimeOffset? ParseReset(string? value, DateTimeOffset now)

@@ -69,7 +69,7 @@ static class FakeCli
                 {
                     new { name = "Gemini", buckets = new[]
                     {
-                        new { name = "Weekly Limit Remaining", remaining_fraction = exhausted ? 0 : 0.8,
+                        new { name = "Weekly Limit Remaining", window = "weekly", remaining_fraction = exhausted ? 0 : 0.8,
                             reset_time = "2033-05-18T03:33:20Z" }
                     } }
                 } } }
@@ -99,7 +99,7 @@ static class FakeCli
         {
             if (!args.Contains("--no-session-persistence")) return 8;
             Console.WriteLine("""{"type":"system","subtype":"init","model":"test-model"}""");
-            Console.WriteLine("""{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":2000000000}}}}""");
+            Console.WriteLine("""{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":2000000000},"seven_day_opus":{"utilization":0.021,"resetsAt":2000100000}}}}""");
             Console.WriteLine(JsonSerializer.Serialize(new { type = "result", subtype = "success", is_error = false, result = answer, structured_output = typed ? new { color = "blue" } : null, usage = new { input_tokens = 4, output_tokens = 5, cache_creation_input_tokens = 0, cache_read_input_tokens = 0 }, total_cost_usd = 0.001, duration_ms = 10 }));
         }
         else if (args[0] == "exec")

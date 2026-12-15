@@ -138,6 +138,8 @@ foreach (var connection in await ai.GetAvailabilityAsync())
 
 Each entry also has its `Limits` (name, remaining, unit and reset time), `RetryAt` and `CheckedAt`. Pass `refresh: true` to run the free checks now. A dashboard can call it on a timer.
 
+A limit's name is the same whichever provider reports it. A plan's window is named by its length, `5-hour` or `7-day`, with the models it covers after it when it covers only some, as in `7-day opus`. Prepaid credits are `credits`, and an API's rate limits are `requests`, `tokens`, `input tokens` and `output tokens`. Grok doesn't say how long its window is, so its window is `plan`.
+
 | Status | Why a connection isn't tried |
 | --- | --- |
 | `allowance exhausted` | Its plan is used up until `RetryAt` |

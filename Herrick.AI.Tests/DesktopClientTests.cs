@@ -118,7 +118,7 @@ public class DesktopClientTests : OfflineTest
                 new { id = "claude-cli", provider = "claude", mode = "cli", model = "claude-opus-5-5", effort = (string?)"medium",
                     payAsYouGo = false, allowPayAsYouGo = false, reservePercent = 25, price = (Price?)null,
                     status = "reserve reached", retryAt = (DateTimeOffset?)Reset, checkedAt = (DateTimeOffset?)Reset,
-                    limits = new[] { new Limit("five hour", 20, LimitUnit.Percent, Reset) }, monthlyBudget = (decimal?)null,
+                    limits = new[] { new Limit("5-hour", 20, LimitUnit.Percent, Reset) }, monthlyBudget = (decimal?)null,
                     spentThisMonth = 0m },
                 new { id = "azureFoundry-api", provider = "azureFoundry", mode = "api", model = "gpt-6.1-sol", effort = (string?)null,
                     payAsYouGo = true, allowPayAsYouGo = true, reservePercent = 0, price = (Price?)new Price(2, 10, 0.1m),

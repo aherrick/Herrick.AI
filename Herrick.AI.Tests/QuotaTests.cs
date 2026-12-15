@@ -16,7 +16,8 @@ public class QuotaTests : OfflineTest
         {
             var answer = await new HerrickAI(settings) { FetchQuota = true }.QueryAsync("hello");
             Assert.True(answer.Usage?.TotalTokens == 15 && answer.Limits?[0] is { Unit: LimitUnit.Percent } limit &&
-                limit.Remaining == (answer.Provider == "gemini" ? 80 : 75), answer.Provider + " CLI token counts and plan quota");
+                limit.Remaining == (answer.Provider == "gemini" ? 80 : 75) &&
+                limit.Name == (answer.Provider == "gemini" ? "7-day" : "plan"), answer.Provider + " CLI token counts and plan quota");
         }
         var ordered = new HerrickAI(new() { Gemini = Cli(), Grok = Cli(), FoundryLocal = new("local-phi") })
         {

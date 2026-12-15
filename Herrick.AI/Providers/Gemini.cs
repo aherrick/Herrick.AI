@@ -140,7 +140,9 @@ internal sealed class GeminiCli(Route route) : Provider(route), IQuotaCheck
             foreach (var bucket in buckets)
             {
                 if (bucket?["remaining_fraction"].Double() is not { } fraction || fraction is < 0 or > 1) continue;
-                var label = $"{name} {(bucket["name"]?.ToString() ?? "quota").Replace(" Remaining", "")}".Trim();
+                // A weekly bucket is named as every provider's week is, 7-day.
+                var label = bucket["window"]?.ToString() == "weekly" ? Limit.Window(TimeSpan.FromDays(7))
+                    : $"{name} {(bucket["name"]?.ToString() ?? "quota").Replace(" Remaining", "")}".Trim();
                 limits.Add(new(label, Math.Round(fraction * 100, 2), LimitUnit.Percent,
                     Limit.ParseReset(bucket["reset_time"]?.ToString(), call.Now)));
             }

@@ -173,8 +173,8 @@ public class RoutingTests : OfflineTest
             "Fresh Codex CLI invocation handles images and reports tokens");
         var claude = await new HerrickAI(new() { Claude = Cli() }).QueryAsync("hello");
         Assert.True(claude.Text == "ok" && claude.Usage?.OutputTokens == 5 &&
-            claude.Limits?[0] is { Name: "five hour", Remaining: 75, Unit: LimitUnit.Percent },
-            "ClaudeCode.Cli simulated plan window and usage");
+            claude.Limits is [{ Name: "5-hour", Remaining: 75, Unit: LimitUnit.Percent }, { Name: "7-day opus", Remaining: 97.9 }],
+            "ClaudeCode.Cli simulated plan windows and usage, named as Codex names its windows, 0.021 used as 97.9% left");
         var typedClaude = await new HerrickAI(new() { Claude = Cli() }).QueryAsync<House>("Describe a blue house.");
         Assert.True(typedClaude.Data.Color == "blue", "Claude Code receives the generated typed schema");
         foreach (var settings in new[] { new Settings { Gemini = Cli() }, new Settings { Grok = Cli() } })

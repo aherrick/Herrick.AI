@@ -195,11 +195,5 @@ internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
         return new(limits, Overage: (bool?)credits?["hasCredits"] == true || (bool?)credits?["unlimited"] == true);
     }
 
-    static string? WindowName(long? minutes) => minutes switch
-    {
-        null or <= 0 => null,
-        var m when m % 1440 == 0 => $"{m / 1440}-day",
-        var m when m % 60 == 0 => $"{m / 60}-hour",
-        var m => $"{m}-minute"
-    };
+    static string? WindowName(long? minutes) => minutes > 0 ? Limit.Window(TimeSpan.FromMinutes(minutes.Value)) : null;
 }
