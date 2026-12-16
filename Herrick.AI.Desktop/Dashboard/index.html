@@ -93,6 +93,9 @@
   #tooltip .tip-title { color: var(--ink-2); margin-bottom: 4px; }
   #tooltip .tip-row { display: flex; align-items: center; gap: 8px; }
   #tooltip strong { min-width: 3.5em; font-variant-numeric: tabular-nums; }
+  footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--grid); }
+  footer a { color: inherit; }
+  footer a:hover { color: var(--ink); }
 </style>
 </head>
 <body>
@@ -142,6 +145,10 @@
     <h3 id="breakdown-title">By connection</h3>
     <div class="table-wrap" id="breakdown"></div>
   </section>
+
+  <footer class="muted small">
+    <span id="version">Herrick.AI</span> · <a href="https://github.com/aherrick/Herrick.AI" target="_blank" rel="noopener">GitHub</a>
+  </footer>
 </main>
 <div id="tooltip" role="tooltip" hidden></div>
 
@@ -581,6 +588,7 @@ function render() {
   const data = state.data;
   const colors = colorsFor(data);
   $('checked').textContent = data.checkedAt ? `Allowances checked ${when(data.checkedAt)}` : 'Checking allowances…';
+  $('version').textContent = data.version ? `Herrick.AI v${data.version}` : 'Herrick.AI (build)';
   $('error').hidden = !data.error;
   $('error').textContent = data.error ?? '';
   $('usage-title').textContent = `Usage, last ${data.days === 1 ? '24 hours' : `${data.days} days`}`;

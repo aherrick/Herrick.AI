@@ -22,7 +22,8 @@ static class DashboardEndpoints
                 "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
             return Results.Content(page, "text/html; charset=utf-8");
         });
-        app.MapGet("/api/dashboard", (UsageDb db, Poller poller, int? days) => Dashboard(db, poller, days ?? 7));
+        app.MapGet("/api/dashboard", (UsageDb db, Poller poller, Updates updates, int? days) =>
+            Dashboard(db, poller, updates, days ?? 7));
         app.MapPost("/api/check", async (Poller poller, CancellationToken ct) =>
         {
             await poller.CheckAsync(ct);
@@ -44,7 +45,7 @@ static class DashboardEndpoints
     }
 
     // One day is shown by the hour, longer periods by the day, each starting at a local hour or midnight.
-    static IResult Dashboard(UsageDb db, Poller poller, int days)
+    static IResult Dashboard(UsageDb db, Poller poller, Updates updates, int days)
     {
         days = Math.Clamp(days, 1, 365);
         var hourly = days == 1;
@@ -52,6 +53,7 @@ static class DashboardEndpoints
         var since = new DateTimeOffset(hourly ? now.Date.AddHours(now.Hour - 23) : now.Date.AddDays(1 - days)).ToUniversalTime();
         return Results.Json(new
         {
+            version = updates.Version, // such as 2.0.12; null for a copy run from a build
             days, hourly, since,
             checkedAt = poller.CheckedAt,
             error = db.Error ?? poller.Error,
