@@ -1,6 +1,7 @@
 # Herrick.AI
 
 [![Build](https://github.com/aherrick/Herrick.AI/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/aherrick/Herrick.AI/actions/workflows/build.yml)
+[![Release](https://github.com/aherrick/Herrick.AI/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/aherrick/Herrick.AI/actions/workflows/release.yml)
 
 One .NET 11 client for the AI plans and keys you already have. It uses your plans first, in the order of your JSON, moves on when one fails or runs out, and spends money only if you allow it.
 
