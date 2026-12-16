@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClaudeCode.Cli;
@@ -27,8 +28,53 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
             {
                 effort = Effort,
                 format = call.Schema is not { } schema ? null : new { type = "json_schema", schema }
-            }
+            },
+            stream = call.Streams ? true : (bool?)null
         };
+    }
+
+    protected override Streamed NewStream() => new MessageStream();
+
+    /// <summary>
+    /// A streamed message: it starts with the message and its first counts, its text arrives in deltas, and its
+    /// stop reason and final counts come at the end.
+    /// </summary>
+    sealed class MessageStream : Streamed
+    {
+        readonly StringBuilder text = new();
+        JsonObject? message;
+
+        public override void Read(JsonNode e, Call call)
+        {
+            var type = (string?)e["type"];
+            var delta = e["delta"];
+            if (type == "message_start") message = e["message"]?.DeepClone() as JsonObject;
+            // Thinking arrives in deltas of its own, which are left out.
+            else if (type == "content_block_delta" && (string?)delta?["type"] == "text_delta")
+            {
+                var piece = (string?)delta["text"] ?? "";
+                text.Append(piece);
+                call.Write(piece);
+            }
+            else if (type == "message_delta" && message != null)
+            {
+                message["stop_reason"] = delta?["stop_reason"]?.DeepClone();
+                if (e["usage"] is JsonObject final && message["usage"] is JsonObject counts)
+                    foreach (var (name, value) in final)
+                        if (value != null) counts[name] = value.DeepClone();
+            }
+            else if (type == "error") throw new Miss((string?)e["error"]?["type"] ?? "stream error", call.Later);
+        }
+
+        public override JsonNode? Whole
+        {
+            get
+            {
+                if (message != null)
+                    message["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text.ToString() });
+                return message;
+            }
+        }
     }
 
     public override Reply Parse(JsonNode doc)
@@ -101,7 +147,9 @@ internal sealed class ClaudeCli(Route route) : Provider(route)
         {
             ClaudeResult result = call.Prompt.Schema is { } schema
                 ? await client.QueryAsync<JsonElement>(parts, schema, ct)
-                : await client.QueryAsync(parts, ct);
+                : call.Streams
+                    ? await client.QueryAsync(parts, call.Write, ct)
+                    : await client.QueryAsync(parts, ct);
             var u = result.Usage;
             // CostUsd is the API price of the query. A plan does not charge it.
             return new(result.Text, result.Model, new(u.TotalInputTokens, u.OutputTokens, u.CacheReadInputTokens,

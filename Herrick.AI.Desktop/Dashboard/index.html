@@ -68,6 +68,8 @@
   .key.rect { width: 10px; height: 10px; border-radius: 2px; }
   .key.line { width: 14px; height: 2px; border-radius: 1px; }
   .plot { min-height: 60px; }
+  .window { margin: 16px 0 0; }
+  .window figcaption { font-weight: 600; margin-bottom: 4px; }
   .empty { padding: 24px 0; margin: 0; }
   svg.chart { display: block; overflow: visible; }
   svg .grid { stroke: var(--grid); shape-rendering: crispEdges; }
@@ -131,10 +133,9 @@
 
   <section class="card chart-card" aria-labelledby="allowance-title">
     <h3 id="allowance-title">Plan allowance left</h3>
-    <p class="muted small">Each subscription's tightest window. Codex, Gemini and Grok are checked every few minutes; Claude Code reports with each answer.</p>
+    <p class="muted small">A plan limits use over more than one window at once, such as 5 hours and 7 days, so each window has a chart of its own. A connection waits when any of its windows runs out. Codex, Copilot, Gemini and Grok are checked every few minutes; Claude Code reports with each answer.</p>
     <div class="legend" id="allowance-legend"></div>
-    <div class="plot" id="allowance"></div>
-    <details><summary>Show as a table</summary><div class="table-wrap" id="allowance-table"></div></details>
+    <div id="allowance"></div>
   </section>
 
   <section class="card chart-card" aria-labelledby="breakdown-title">
@@ -443,43 +444,70 @@ function roundedTop(x, y, w, h, r) {
   return `M${x},${y + h}V${y + r}Q${x},${y} ${x + r},${y}H${x + w - r}Q${x + w},${y} ${x + w},${y + r}V${y + h}Z`;
 }
 
-// ---- Plan allowance: one line per subscription, with a crosshair ----
+// ---- Plan allowance: a chart for each window, such as 5-hour and 7-day, with a line per subscription ----
+
+// Shortest first: 5-hour, 7-day, 7-day opus, 1-month, then windows of no stated length, such as Grok's plan, by name.
+function windowMinutes(name) {
+  const [, n, unit] = /^(\d+)-(minute|hour|day|month)\b/.exec(name) ?? [];
+  return n ? Number(n) * { minute: 1, hour: 60, day: 1440, month: 43200 }[unit] : Infinity;
+}
+const windowTitle = name => sentence(name) + (windowMinutes(name) < Infinity ? ' window' : '');
 
 function renderAllowance(data, colors) {
   const box = $('allowance');
-  const byConnection = new Map();
+  const windows = new Map();
   for (const point of data.allowance) {
+    const byConnection = windows.get(point.window) ?? new Map();
+    windows.set(point.window, byConnection);
     const list = byConnection.get(point.connection) ?? [];
     byConnection.set(point.connection, list);
     list.push({ key: point.bucket, t: local(point.bucket), v: point.value });
   }
-  const series = [...colors.keys()].filter(id => byConnection.has(id))
-    .map(id => ({ name: id, color: colors.get(id).color, points: byConnection.get(id) }));
-  if (!series.length) {
-    legend($('allowance-legend'), [], 'line');
+  const names = [...windows.keys()].sort((a, b) => windowMinutes(a) - windowMinutes(b) || a.localeCompare(b));
+  const ids = [...colors.keys()].filter(id => names.some(name => windows.get(name).has(id)));
+  legend($('allowance-legend'), ids.map(id => [id, colors.get(id).color]), 'line');
+  if (!names.length) {
     box.replaceChildren(el('p', { class: 'empty muted' }, 'No plan allowance readings in this period yet.'));
-    $('allowance-table').replaceChildren();
     return;
   }
-  legend($('allowance-legend'), series.map(s => [s.name, s.color]), 'line');
-  lines(box, series, new Date(data.since), new Date());
-  const keys = [...new Set(series.flatMap(s => s.points.map(p => p.key)))].sort();
-  const lookup = new Map(series.map(s => [s.name, new Map(s.points.map(p => [p.key, p.v]))]));
-  $('allowance-table').replaceChildren(table(['Time', ...series.map(s => s.name)],
-    keys.map(key => [local(key).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
-      ...series.map(s => lookup.get(s.name).has(key) ? `${percent(lookup.get(s.name).get(key))} left` : '–')])));
+  const charts = names.map(name => {
+    const byConnection = windows.get(name);
+    const series = ids.filter(id => byConnection.has(id))
+      .map(id => ({ name: id, color: colors.get(id).color, points: byConnection.get(id) }));
+    const plot = el('div', { class: 'plot' });
+    const figure = el('figure', { class: 'window' }, el('figcaption', {}, windowTitle(name)), plot,
+      el('details', {}, el('summary', {}, 'Show as a table'), el('div', { class: 'table-wrap' }, readings(series))));
+    return { title: windowTitle(name), series, plot, figure };
+  });
+  // A chart takes the width of its place on the page, so the places come first.
+  box.replaceChildren(...charts.map(chart => chart.figure));
+  const from = new Date(data.since), to = new Date();
+  for (const chart of charts) lines(chart.plot, chart.series, from, to, chart.title);
 }
 
-function lines(box, series, from, to) {
-  const width = Math.max(box.clientWidth, 320), top = 12, plotH = 200, axisH = 28, left = 44;
-  const y = v => top + plotH - Math.max(0, Math.min(100, v)) / 100 * plotH;
-  // Name each line at its end, unless the ends crowd each other; the legend and tooltip cover that case.
-  const ends = series.map(s => y(s.points.at(-1).v)).sort((a, b) => a - b);
-  const labelled = series.length <= 4 && ends.every((v, i) => i === 0 || v - ends[i - 1] >= 14);
-  const right = labelled ? 150 : 12, plotW = width - left - right;
+function readings(series) {
+  const keys = [...new Set(series.flatMap(s => s.points.map(p => p.key)))].sort();
+  const lookup = new Map(series.map(s => [s.name, new Map(s.points.map(p => [p.key, p.v]))]));
+  return table(['Time', ...series.map(s => s.name)],
+    keys.map(key => [local(key).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
+      ...series.map(s => lookup.get(s.name).has(key) ? `${percent(lookup.get(s.name).get(key))} left` : '–')]));
+}
+
+function lines(box, series, from, to, title) {
+  // Every chart keeps the same margins, so the charts stacked one above another share one time axis.
+  const width = Math.max(box.clientWidth, 320), top = 12, plotH = 140, axisH = 28, left = 44, right = 150;
+  const plotW = width - left - right;
   const x = t => left + (t - from) / (to - from) * plotW;
+  const y = v => top + plotH - Math.max(0, Math.min(100, v)) / 100 * plotH;
+  // Name each line at its end. Names that would crowd each other move apart, staying beside the plot. Past four
+  // lines the legend and tooltip name them.
+  const names = series.length > 4 ? [] : series.map(s => ({ s, at: y(s.points.at(-1).v) })).sort((a, b) => a.at - b.at);
+  for (let i = 1; i < names.length; i++) names[i].at = Math.max(names[i].at, names[i - 1].at + 14);
+  for (let i = names.length - 1; i >= 0; i--)
+    names[i].at = Math.min(names[i].at, i === names.length - 1 ? top + plotH : names[i + 1].at - 14);
+  const nameAt = new Map(names.map(n => [n.s, n.at]));
   const root = svg('svg', { width, height: top + plotH + axisH, class: 'chart', role: 'img',
-    'aria-label': 'Plan allowance left over time. The table below lists every reading.' });
+    'aria-label': `${title}: allowance left over time. The table below lists every reading.` });
   for (const t of [0, 25, 50, 75, 100]) {
     svg('line', { x1: left, x2: left + plotW, y1: y(t), y2: y(t), class: t ? 'grid' : 'axis' }, root);
     svg('text', { x: left - 8, y: y(t), class: 'tick', 'text-anchor': 'end', 'dominant-baseline': 'middle' }, root, `${t}%`);
@@ -495,15 +523,15 @@ function lines(box, series, from, to) {
     svg('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, root);
     const last = s.points.at(-1);
     svg('circle', { cx: x(last.t), cy: y(last.v), r: 4, fill: s.color, stroke: 'var(--surface)', 'stroke-width': 2 }, root);
-    if (labelled)
-      svg('text', { x: x(last.t) + 10, y: y(last.v), class: 'end-label', 'dominant-baseline': 'middle' }, root,
+    if (nameAt.has(s))
+      svg('text', { x: x(last.t) + 10, y: nameAt.get(s), class: 'end-label', 'dominant-baseline': 'middle' }, root,
         `${s.name} ${percent(last.v)}`);
   }
   const keys = [...new Set(series.flatMap(s => s.points.map(p => p.key)))].sort();
   const times = keys.map(local);
   const lookup = new Map(series.map(s => [s.name, new Map(s.points.map(p => [p.key, p.v]))]));
   const overlay = svg('rect', { x: left, y: top, width: plotW, height: plotH, class: 'hit', tabindex: 0,
-    'aria-label': 'Plan allowance readings. Use the left and right arrow keys to move between them.' }, root);
+    'aria-label': `${title} readings. Use the left and right arrow keys to move between them.` }, root);
   let index = keys.length - 1;
   const show = at => {
     const t = times[index];
@@ -511,7 +539,7 @@ function lines(box, series, from, to) {
     hair.setAttribute('x2', x(t));
     hair.setAttribute('visibility', 'visible');
     showTip(at ?? (() => { const r = root.getBoundingClientRect(); return { x: r.left + x(t), y: r.top + top }; })(),
-      t.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }),
+      `${t.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} · ${title}`,
       series.map(s => [s.color, s.name, lookup.get(s.name).has(keys[index]) ? `${percent(lookup.get(s.name).get(keys[index]))} left` : '–']));
   };
   const hide = () => { hair.setAttribute('visibility', 'hidden'); hideTip(); };

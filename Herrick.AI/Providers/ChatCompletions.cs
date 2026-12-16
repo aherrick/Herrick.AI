@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Providers;
@@ -5,6 +6,41 @@ namespace Herrick.AI.Providers;
 /// <summary>The chat completions protocol, shared by Azure Foundry and Foundry Local.</summary>
 internal static class ChatCompletions
 {
+    /// <summary>
+    /// A streamed completion: its text arrives in chunks, the finish reason with the last one, and the counts, when
+    /// asked for, in a chunk of their own.
+    /// </summary>
+    public sealed class Chunks : Streamed
+    {
+        readonly StringBuilder text = new();
+        string? model, finish;
+        JsonNode? usage;
+
+        public override void Read(JsonNode e, Call call)
+        {
+            if (e["error"] != null) throw new Miss("stream error", call.Later);
+            model ??= (string?)e["model"] is { Length: > 0 } name ? name : null;
+            usage = e["usage"] ?? usage;
+            if ((e["choices"] as JsonArray)?.FirstOrDefault() is not { } choice) return;
+            if ((string?)choice["delta"]?["content"] is { } piece)
+            {
+                text.Append(piece);
+                call.Write(piece);
+            }
+            finish = (string?)choice["finish_reason"] ?? finish;
+        }
+
+        public override JsonNode? Whole => new JsonObject
+        {
+            ["model"] = model,
+            ["choices"] = new JsonArray(new JsonObject
+            {
+                ["finish_reason"] = finish, ["message"] = new JsonObject { ["content"] = text.ToString() }
+            }),
+            ["usage"] = usage?.DeepClone()
+        };
+    }
+
     public static object TextPart(string text) => new { type = "text", text };
     public static object ImagePart(Call.Image image) => new { type = "image_url", image_url = new { url = image.Url } };
 

@@ -27,10 +27,11 @@ try
             Console.Error.WriteLine($"[TRY] {route.Id}  {route.Model}" + (route.PayAsYouGo ? "  (pay-as-you-go)" : ""));
         client.OnAttempt = attempt => Console.Error.WriteLine(AttemptLog.Format(attempt));
     }
+    // Answers are printed as they are written.
     if (args.Length > 0)
     {
-        var result = await client.QueryAsync(args[0], args.Skip(1), cancel.Token);
-        Console.WriteLine(result.Text);
+        await foreach (var text in client.StreamAsync(args[0], args.Skip(1), cancel.Token)) Console.Write(text);
+        Console.WriteLine();
         return 0;
     }
 
@@ -44,8 +45,9 @@ try
         if (string.IsNullOrWhiteSpace(prompt)) break;
         try
         {
-            var answer = await client.QueryAsync(prompt, cancel.Token);
-            Console.WriteLine($"[{answer.Provider}] {answer.Text}");
+            var answer = client.StreamAsync(prompt, cancel.Token);
+            await foreach (var text in answer) Console.Write(text);
+            Console.WriteLine($"  [{answer.Result.Provider}]");
         }
         catch (UnavailableException e)
         {

@@ -5,9 +5,9 @@ using System.Text.Json.Nodes;
 namespace Herrick.AI;
 
 /// <summary>
-/// Sends a prompt with images to a CLI over ACP, which carries image data through stdin and so avoids
-/// command-line size limits. Each call starts a fresh process and session. The CLI may read only staged copies of
-/// our own attachments; every other request it makes is declined.
+/// Sends a prompt to a CLI over ACP, which carries image data through stdin and so avoids command-line size limits.
+/// Each call starts a fresh process and session. The CLI may read only staged copies of our own attachments; every
+/// other request it makes is declined.
 /// </summary>
 internal static class Acp
 {
@@ -16,8 +16,14 @@ internal static class Acp
     /// <param name="Model">The model to select.</param>
     /// <param name="ThoughtLevel">Reasoning effort, set through the session's thought_level option.</param>
     /// <param name="AttachmentCache">Another folder where the CLI stages attachments, if it uses one.</param>
+    /// <param name="Streams">
+    /// The CLI has no tools, so everything it says is the answer, and its text can be passed on as it arrives. A CLI
+    /// with tools may comment before using one, which is left out of the answer.
+    /// </param>
+    /// <param name="Environment">Variables to set for the CLI.</param>
     public sealed record Options(string Exe, IReadOnlyList<string> Args, string Model,
-        string? ThoughtLevel = null, string? AttachmentCache = null);
+        string? ThoughtLevel = null, string? AttachmentCache = null, bool Streams = false,
+        IReadOnlyDictionary<string, string>? Environment = null);
 
     public static async Task<Reply> QueryAsync(Call call, Options options, CancellationToken ct)
     {
@@ -39,7 +45,8 @@ internal static class Acp
         if (call.Prompt.Schema != null)
             prompt.Add(new { type = "text", text = Call.SchemaInstruction + " " + call.Prompt.Schema });
 
-        await using var session = new StdioSession(call.Start(options.Exe, options.Args), "ACP", call.Later);
+        await using var session = new StdioSession(call.Start(options.Exe, options.Args, options.Environment), "ACP",
+            call.Later);
         var text = new StringBuilder();
 
         async Task<JsonNode> Ask(int id, string method, object parameters)
@@ -56,7 +63,11 @@ internal static class Acp
                 var update = message["params"]?["update"];
                 var kind = update?["sessionUpdate"]?.ToString();
                 if (kind == "agent_message_chunk" && update?["content"]?["type"]?.ToString() == "text")
-                    text.Append(update["content"]?["text"]?.ToString());
+                {
+                    var piece = update["content"]?["text"]?.ToString() ?? "";
+                    text.Append(piece);
+                    if (options.Streams) call.Write(piece);
+                }
                 // Text before a tool call is commentary, not the answer.
                 if (kind == "tool_call") text.Clear();
                 return;
@@ -98,7 +109,7 @@ internal static class Acp
         {
             protocolVersion = 1, clientCapabilities = new { }, clientInfo = new { name = "herrick-ai", version = "1.0.0" }
         });
-        if ((bool?)init["agentCapabilities"]?["promptCapabilities"]?["image"] != true)
+        if (call.Prompt.HasImages && (bool?)init["agentCapabilities"]?["promptCapabilities"]?["image"] != true)
             throw new Miss("CLI image input unavailable");
         var created = await Ask(2, "session/new", new { cwd = call.Folder, mcpServers = Array.Empty<object>() });
         var sessionId = created["sessionId"]?.ToString() ?? throw new Miss("Missing ACP session");
@@ -116,7 +127,7 @@ internal static class Acp
             counts["inputTokens"].Long() ?? counts["input_tokens"].Long(),
             counts["outputTokens"].Long() ?? counts["output_tokens"].Long(),
             counts["cachedReadTokens"].Long() ?? counts["cacheReadTokens"].Long(),
-            ThinkingTokens: counts["reasoningTokens"].Long());
+            ThinkingTokens: counts["reasoningTokens"].Long() ?? counts["thoughtTokens"].Long());
         if (result["stopReason"]?.ToString() != "end_turn")
             throw new Miss("Incomplete ACP response", call.Later, usage: usage);
         return new(text.ToString(), options.Model, usage);

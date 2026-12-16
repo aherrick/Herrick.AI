@@ -27,8 +27,34 @@ internal abstract class ResponsesApi(Route route, string url) : ApiProvider(rout
             text = call.Schema is not { } schema ? null : new
             {
                 format = new { type = "json_schema", name = "answer", strict = true, schema }
-            }
+            },
+            stream = call.Streams ? true : (bool?)null
         };
+    }
+
+    protected override Streamed NewStream() => new ResponseStream();
+
+    /// <summary>A streamed response: its text arrives in deltas, and the whole response comes at the end.</summary>
+    sealed class ResponseStream : Streamed
+    {
+        JsonNode? whole;
+
+        public override void Read(JsonNode e, Call call)
+        {
+            switch ((string?)e["type"])
+            {
+                case "response.output_text.delta":
+                    call.Write(e["delta"]?.ToString() ?? "");
+                    break;
+                case "response.completed" or "response.incomplete" or "response.failed":
+                    whole = e["response"];
+                    break;
+                case "error":
+                    throw new Miss(e["code"]?.ToString() ?? "stream error", call.Later);
+            }
+        }
+
+        public override JsonNode? Whole => whole;
     }
 
     public override Reply Parse(JsonNode doc)

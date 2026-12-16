@@ -1,0 +1,101 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace Herrick.AI.Providers;
+
+/// <summary>
+/// The GitHub Copilot CLI signed in to a Copilot plan. Each prompt runs over ACP in a fresh session with no tools, so
+/// its answer streams as it is written, images included. Copilot runs in a temporary home of its own, with only your
+/// sign-in copied in, so prompts stay out of your Copilot sessions, plugins and memories. Its headless server reads
+/// the plan's monthly allowance for free.
+/// </summary>
+internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
+{
+    // Any of these signs Copilot in ahead of a stored login.
+    static readonly string[] Tokens = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
+
+    string Exe => CliPath ?? "copilot";
+
+    public override Task<Reply> SendAsync(Call call, CancellationToken ct) => Acp.QueryAsync(call, new(Exe,
+        ["--acp", "--stdio", "--no-auto-update", "--no-custom-instructions", "--disable-builtin-mcps",
+         "--available-tools="],
+        Model, ThoughtLevel: Effort, Streams: true, Environment: Home(call)), ct);
+
+    public async Task<Quota?> ReadQuotaAsync(Call call, CancellationToken ct)
+    {
+        using var process = call.Start(Exe, ["--headless", "--no-auto-update", "--stdio"], Home(call));
+        // Drain stderr so the server cannot stall on a full pipe.
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        try
+        {
+            var request = """{"jsonrpc":"2.0","id":1,"method":"account.getQuota"}"""u8.ToArray();
+            var input = process.StandardInput.BaseStream;
+            await input.WriteAsync(Encoding.ASCII.GetBytes($"Content-Length: {request.Length}\r\n\r\n"), ct);
+            await input.WriteAsync(request, ct);
+            await input.FlushAsync(ct);
+            JsonNode? reply;
+            do reply = await ReadMessageAsync(process.StandardOutput.BaseStream, ct);
+            while (reply?["id"]?.ToString() != "1" || reply["method"] != null);
+
+            // Chat and completions are unlimited on paid plans. Everything else spends the monthly allowance.
+            var premium = reply["result"]?["quotaSnapshots"]?["premium_interactions"];
+            if (premium == null || (bool?)premium["isUnlimitedEntitlement"] == true ||
+                premium["remainingPercentage"].Double() is not { } left) return null;
+            // An account that allows paid overage keeps answering once the allowance runs out, and bills for it.
+            return new([new("1-month", Math.Round(Math.Clamp(left, 0, 100), 2), LimitUnit.Percent,
+                Limit.ParseReset((string?)premium["resetDate"], call.Now))],
+                Overage: (bool?)premium["overageAllowedWithExhaustedQuota"] == true);
+        }
+        finally
+        {
+            Call.Stop(process);
+            try { await stderr; } catch (Exception e) when (e is OperationCanceledException or IOException) { }
+        }
+    }
+
+    /// <summary>
+    /// A temporary Copilot home in the call's folder, deleted with it. It holds a copy of Copilot's own record of who
+    /// is signed in, whose token stays in the system's credential store, and turns memories and plugins off.
+    /// </summary>
+    static Dictionary<string, string> Home(Call call)
+    {
+        var mine = Environment.GetEnvironmentVariable("COPILOT_HOME") is { Length: > 0 } set ? set
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot");
+        var record = Path.Combine(mine, "config.json");
+        var signedIn = File.Exists(record) && File.ReadAllText(record).Contains("loggedInUsers", StringComparison.Ordinal);
+        if (!signedIn && Tokens.All(name => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))))
+            throw new Miss("Copilot login required", call.Later);
+        var home = Directory.CreateDirectory(Path.Combine(call.Folder, "copilot-home")).FullName;
+        if (signedIn) File.Copy(record, Path.Combine(home, "config.json"));
+        File.WriteAllText(Path.Combine(home, "settings.json"), """{"memory":false}""");
+        return new() { ["COPILOT_HOME"] = home, ["COPILOT_AUTO_UPDATE"] = "false", ["COPILOT_PLUGIN_DIR_ONLY"] = "true" };
+    }
+
+    /// <summary>One message from the headless server: headers, a blank line, then Content-Length bytes of JSON.</summary>
+    static async Task<JsonNode?> ReadMessageAsync(Stream stream, CancellationToken ct)
+    {
+        var length = -1;
+        var line = new StringBuilder();
+        var one = new byte[1];
+        while (true)
+        {
+            if (await stream.ReadAsync(one, ct) == 0) throw new Miss("Copilot server disconnected", null);
+            if (one[0] == '\r') continue;
+            if (one[0] != '\n')
+            {
+                line.Append((char)one[0]);
+                continue;
+            }
+            if (line.Length == 0) break;
+            var header = line.ToString();
+            if (header.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+                length = int.Parse(header["Content-Length:".Length..].Trim(), CultureInfo.InvariantCulture);
+            line.Clear();
+        }
+        if (length < 0) throw new Miss("unexpected Copilot response");
+        var body = new byte[length];
+        await stream.ReadExactlyAsync(body, ct);
+        return JsonNode.Parse(body);
+    }
+}

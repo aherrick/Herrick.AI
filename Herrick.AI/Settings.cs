@@ -99,6 +99,8 @@ public sealed class Settings
     public ProviderSettings? OpenAI { get; init => field = Add("openai", value); }
     /// <summary>Claude: Claude Code signed in to a Claude plan, and the Claude API.</summary>
     public ProviderSettings? Claude { get; init => field = Add("claude", value); }
+    /// <summary>GitHub Copilot: the Copilot CLI signed in to a Copilot plan. CLI only.</summary>
+    public ProviderSettings? Copilot { get; init => field = Add("copilot", value); }
     /// <summary>Azure AI Foundry: a deployment's OpenAI-compatible API. API only.</summary>
     public ProviderSettings? AzureFoundry { get; init => field = Add("azureFoundry", value); }
     /// <summary>Foundry Local: a model served on this machine.</summary>

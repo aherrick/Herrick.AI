@@ -28,7 +28,7 @@ internal sealed class FoundryLocalServer(Route route) : LocalServer(route)
             : string.Join("\n", call.Prompt.Parts.Select(p => p.Value));
         return await call.PostAsync(server + "/v1/chat/completions",
             new { model = Model, messages = ChatCompletions.Messages(system.Length > 0 ? system : null, content),
-                stream = false, max_tokens = call.MaxOutputTokens },
-            doc => ChatCompletions.Parse(doc, Model), ct);
+                stream = call.Streams, max_tokens = call.MaxOutputTokens },
+            doc => ChatCompletions.Parse(doc, Model), call.Streams ? new ChatCompletions.Chunks() : null, ct);
     }
 }

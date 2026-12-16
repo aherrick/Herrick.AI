@@ -45,6 +45,11 @@
     "cli": { "reservePercent": 25 },   // stops with 25% of a window left, which stays yours
     "api": { "key": "${HERRICK_AI_CLAUDE_KEY}" }
   },
+  "copilot": {
+    "model": "claude-sonnet-5.5",   // any model your Copilot plan offers
+    "effort": "low",
+    "cli": {}                       // the Copilot CLI, signed in with copilot login. It has no api.
+  },
   "ollama": { "model": "qwen3-vl:8b", "endpoint": "http://localhost:11434" },
   "azureFoundry": {
     "model": "gpt-6.1-sol",

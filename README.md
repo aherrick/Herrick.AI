@@ -55,10 +55,13 @@ Install commands are for PowerShell. Reopen your terminal after installation.
 | Grok | `winget install xAI.GrokBuild` | `grok login` |
 | OpenAI / Codex | `winget install OpenAI.Codex` | `codex login`, then ChatGPT |
 | Claude | `winget install Anthropic.ClaudeCode` | `claude auth login` |
+| GitHub Copilot | `winget install GitHub.Copilot` | `copilot login` |
 | Foundry Local | `winget install Microsoft.FoundryLocal` | `foundry run qwen2.5-0.5b` |
 | Ollama | `winget install -e --id Ollama.Ollama` | `ollama run <model>` |
 
-`cli` runs a provider's CLI, which sends prompts to the cloud under your plan: Gemini, Grok, Codex and Claude Code. If Codex or Claude Code isn't on the PATH, the copy in its VS Code extension is used, with the same sign-in.
+`cli` runs a provider's CLI, which sends prompts to the cloud under your plan: Gemini, Grok, Codex, Claude Code and GitHub Copilot. If Codex or Claude Code isn't on the PATH, the copy in its VS Code extension is used, with the same sign-in.
+
+Copilot has only a `cli`, and its `model` can be any model your Copilot plan offers, such as `claude-sonnet-5.5`. Each prompt runs the Copilot CLI with its tools turned off, in a folder of its own that is deleted afterwards, so your own Copilot sessions, plugins and instructions are left as they are. It uses the account you signed in with, or a GitHub token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
 
 `api` calls a provider's API with your API key, inside the `gemini`, `grok`, `openai`, `claude` or `azureFoundry` entry. Azure Foundry is separate from Foundry Local.
 
@@ -90,7 +93,7 @@ Claude Code answers first. When its plan is down to 25%, or it fails, Azure Foun
 
 | Setting | What it does |
 | --- | --- |
-| `cli` / `api` | How to reach Gemini, Grok, OpenAI, Claude or Azure Foundry: its CLI, its API, or both |
+| `cli` / `api` | How to reach Gemini, Grok, OpenAI, Claude, Copilot or Azure Foundry: its CLI, its API, or both |
 | `foundryLocal` / `ollama` | A model on this computer: its `model`, and an `endpoint` or `cliPath` if it isn't the usual one |
 | Add or remove an entry | What is in the file is tried. What isn't is never tried. There is no `enabled` setting. |
 | Position in JSON | Every `cli` and local model top to bottom, then every `api` top to bottom. No priority numbers. |
@@ -107,11 +110,11 @@ Claude Code answers first. When its plan is down to 25%, or it fails, Azure Foun
 
 `${NAME}` works in `key`, `endpoint`, `cliPath` and `logDirectory`. It is read each time it is used, from the app's environment, then on Windows from your user variables, so a key set with `setx` works without restarting anything. You can write a key itself instead, but then keep the file private. `ai.json` may have `//` comments and trailing commas.
 
-What you already pay for always comes first. With `allowPayAsYouGo` on, APIs and a plan's paid overage are tried only after every plan and local model has had its turn, however high they are in the file. A plan that bills overage once it runs out, such as Grok pay-as-you-go or Codex credits, counts as pay-as-you-go from that point: without `allowPayAsYouGo`, the SDK moves on instead. Check your account's billing and overage settings too.
+What you already pay for always comes first. With `allowPayAsYouGo` on, APIs and a plan's paid overage are tried only after every plan and local model has had its turn, however high they are in the file. A plan that bills overage once it runs out, such as Grok pay-as-you-go, Codex credits or Copilot's paid premium requests, counts as pay-as-you-go from that point: without `allowPayAsYouGo`, the SDK moves on instead. Check your account's billing and overage settings too.
 
 A free-tier API key costs nothing, so give its `api` `"allowPayAsYouGo": true`. Herrick.AI can't tell it from a paid key, so its answers are counted at the model's list price where one is known.
 
-`reservePercent` keeps part of a plan for your own use, as for chatting with Claude yourself. With `"reservePercent": 25`, a plan window with 25% or less left is skipped as `reserve reached` until that window resets, and the plan's paid overage is never used. It reads the percentages that Codex, Claude Code, Gemini and Grok report.
+`reservePercent` keeps part of a plan for your own use, as for chatting with Claude yourself. With `"reservePercent": 25`, a plan window with 25% or less left is skipped as `reserve reached` until that window resets, and the plan's paid overage is never used. It reads the percentages that Codex, Claude Code, Copilot, Gemini and Grok report.
 
 A monthly budget caps what one connection spends, as when a monthly credit pays for it. It needs `allowPayAsYouGo` on that connection, and a price, because most APIs don't say what an answer cost. Herrick.AI knows the list prices of `gpt-6.1-sol`, `gpt-5.6-luna`, `claude-opus-5-5` and `gemini-3.5-flash-lite`, as of December 2026. Give a `price` for any other model, or to replace one of those. The client must also know what was spent this month: set `ai.SpentThisMonth`, or send prompts through [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app), which records every answer's cost. Without either, a connection with a budget is skipped as `budget not tracked`. Once its spending reaches the budget, it is skipped as `monthly budget reached` until local midnight on the first of next month.
 
@@ -123,7 +126,7 @@ The supplied [ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json)
 
 | Connection | How the SDK knows what is left |
 | --- | --- |
-| Codex, Gemini CLI, Grok CLI | A free usage check that sends no prompt. A reading is reused for 60 seconds, or until a reported reset passes. |
+| Codex, Copilot, Gemini CLI, Grok CLI | A free usage check that sends no prompt. A reading is reused for 60 seconds, or until a reported reset passes. |
 | Claude Code and cloud APIs | Reported with every answer and error: plan windows, rate-limit headers and `Retry-After` |
 | Foundry Local and Ollama | No allowance, only whether a model is loaded |
 
@@ -138,7 +141,7 @@ foreach (var connection in await ai.GetAvailabilityAsync())
 
 Each entry also has its `Limits` (name, remaining, unit and reset time), `RetryAt` and `CheckedAt`. Pass `refresh: true` to run the free checks now. A dashboard can call it on a timer.
 
-A limit's name is the same whichever provider reports it. A plan's window is named by its length, `5-hour` or `7-day`, with the models it covers after it when it covers only some, as in `7-day opus`. Prepaid credits are `credits`, and an API's rate limits are `requests`, `tokens`, `input tokens` and `output tokens`. Grok doesn't say how long its window is, so its window is `plan`.
+A limit's name is the same whichever provider reports it. A plan's window is named by its length, `5-hour`, `7-day` or `1-month`, with the models it covers after it when it covers only some, as in `7-day opus`. Prepaid credits are `credits`, and an API's rate limits are `requests`, `tokens`, `input tokens` and `output tokens`. Grok doesn't say how long its window is, so its window is `plan`.
 
 | Status | Why a connection isn't tried |
 | --- | --- |
@@ -196,6 +199,21 @@ var house = JsonSerializer.Deserialize<House>(result.AsJson());
 `Instructions` go out as the system prompt where the connection has one (the APIs, Claude Code and local servers) and before the prompt where it doesn't (Codex, and Gemini and Grok with images). Keep them the same from prompt to prompt, and providers that cache can reuse them.
 
 `Schema` is a JSON schema you wrote, with its descriptions, enums and patterns. It is sent the same way as a typed schema, and every answer is checked against it: one that doesn't match counts as a failure, so the next connection is tried. Read the answer with `AsJson()`. For a schema made from a C# type instead, use `QueryAsync<T>(prompt)` and leave `Schema` out. A provider can refuse a schema it doesn't support; that also moves on to the next connection.
+
+## Streaming
+
+To show an answer while it is being written, read it with `StreamAsync`:
+
+```csharp
+var answer = ai.StreamAsync("Tell me about lighthouses.");
+await foreach (var text in answer)
+    Console.Write(text);
+Console.WriteLine($" [{answer.Result.Route.Id}]");
+```
+
+It takes the same prompts and images as `QueryAsync`. Once the last piece is read, `answer.Result` is the whole answer, with its attempts. Failover works as usual until the first piece arrives. After that no other connection can take over, so a failure partway through throws `UnavailableException`. An answer can be read only once. JSON has to be checked whole, so a prompt with a schema uses `QueryAsync`.
+
+The APIs, Claude Code, Copilot, Foundry Local and Ollama send their answers piece by piece. Codex and the Gemini and Grok CLIs send theirs as one piece when they finish.
 
 ## Batches
 
@@ -260,7 +278,7 @@ Or run it from the source, which doesn't update itself:
 dotnet run --project Herrick.AI.Desktop
 ```
 
-Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status, plan windows and monthly budget, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved. Right-click the icon for the version, which opens this page, or to edit settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
+Click the tray icon to open the dashboard at `http://localhost:7341`. It shows each connection's status, plan windows and monthly budget, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved, with a chart for each window, such as 5-hour and 7-day. Right-click the icon for the version, which opens this page, or to edit settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
 
 From a .NET app, send prompts through the Desktop with `HerrickDesktop`, which is in the same package:
 
@@ -270,7 +288,7 @@ var house = await ai.QueryAsync<House>("Describe this house.", ["front.jpg"]);
 Console.WriteLine($"{house.Data.Color}, from {house.Route.Id}");
 ```
 
-It has the same `QueryAsync` overloads and results as `HerrickAI`, attempts and `UnavailableException` included, and its `GetAvailabilityAsync` reads the connections your prompts go to. Give your app its own `ai.json`, in its working directory or beside it, and it goes with every request, so the Desktop answers with your app's connections. Without one, the Desktop's own `ai.json` answers. Write keys in the file as `${NAME}`, and the Desktop fills them in from your environment variables. The file is read for every prompt, so an edit applies to the next one. `SettingsPath` names another file, or `null` uses the Desktop's settings.
+It has the same `QueryAsync` and `StreamAsync` overloads and results as `HerrickAI`, attempts and `UnavailableException` included, and its `GetAvailabilityAsync` reads the connections your prompts go to. Give your app its own `ai.json`, in its working directory or beside it, and it goes with every request, so the Desktop answers with your app's connections. Without one, the Desktop's own `ai.json` answers. Write keys in the file as `${NAME}`, and the Desktop fills them in from your environment variables. The file is read for every prompt, so an edit applies to the next one. `SettingsPath` names another file, or `null` uses the Desktop's settings.
 
 The dashboard shows the app's prompts as `my-app`. What the Desktop learns about a connection, such as a plan used up until its reset, counts for every app with that connection set up the same way. A `monthlyBudget` counts what its connection spent, whichever app spent it. When the Desktop isn't running, a prompt fails like one that nothing could take, so `WaitForAvailability` waits for the Desktop too.
 
@@ -281,7 +299,7 @@ Invoke-RestMethod http://localhost:7341/v1/chat/completions -Method Post -Conten
   -Body '{"model":"herrick-ai","messages":[{"role":"user","content":"Hello"}]}'
 ```
 
-The conversation in each request becomes one fresh prompt. System and developer messages become its instructions. Images are accepted as data URLs and keep their place in the conversation. A streaming request receives the whole answer as one chunk. `json_object` answers are cleaned like `AsJson()`, and a `json_schema` response format is enforced and checked like a `Prompt` schema. Tool calls are not supported.
+The conversation in each request becomes one fresh prompt. System and developer messages become its instructions. Images are accepted as data URLs and keep their place in the conversation. With `"stream": true`, the answer arrives piece by piece where the connection streams, as under [Streaming](#streaming), and the chunk that finishes it has the `herrick` object. A failure partway through ends the stream with an `error` chunk. A `json_object` or `json_schema` answer is checked whole, so it arrives as one chunk. `json_object` answers are cleaned like `AsJson()`, and a `json_schema` response format is enforced and checked like a `Prompt` schema. Tool calls are not supported.
 
 Name your app in an `X-Herrick-App` header, such as `X-Herrick-App: my-app`, and the dashboard shows its prompts, tokens and costs on their own row. To answer with your app's own connections, send its `ai.json` as one line of JSON in an `X-Herrick-Settings` header. Besides OpenAI's fields, an answer has a `herrick` object: the `connection` that answered, its `model`, and every attempt with its status, tokens and cost.
 
@@ -292,7 +310,7 @@ Name your app in an `X-Herrick-App` header, such as `X-Herrick-App: my-app`, and
 | `502` | The connections that tried it failed. |
 | `400` | The request isn't one the endpoint supports, such as a tool call, or the app's `ai.json` isn't valid. |
 
-A `503` or `502` lists the attempts in its `herrick` object too. To see what is left before sending anything, `GET http://localhost:7341/api/connections` lists every connection in the order tried, with its status, allowances, monthly budget and what it spent this month: the app's own, with an `X-Herrick-Settings` header. Add `?refresh=true` to check the free allowances first.
+A `503` or `502` lists the attempts in its `herrick` object too. A streamed request gets them the same way, because the stream starts only when the first piece arrives. To see what is left before sending anything, `GET http://localhost:7341/api/connections` lists every connection in the order tried, with its status, allowances, monthly budget and what it spent this month: the app's own, with an `X-Herrick-Settings` header. Add `?refresh=true` to check the free allowances first.
 
 The app counts what each answer cost, so a `monthlyBudget` needs nothing more. It counts only what this app sends: when two computers use the same key, give each its own share of the budget.
 
@@ -366,17 +384,17 @@ To release, push to `main`, then run the **Release** workflow from the Actions t
 | --- | --- |
 | `HerrickAI.cs`, `Connection.cs`, `Settings.cs` | The client and its failover, each connection's cooldown and allowance, and `ai.json` |
 | `HerrickDesktop.cs` | The client that sends prompts through Herrick.AI.Desktop |
-| `Models/` | What you pass in and get back: `Prompt`, `Result`, `Attempt`, `Availability`, `Limit` and batches, and the built-in prices |
+| `Models/` | What you pass in and get back: `Prompt`, `Result`, `ResultStream`, `Attempt`, `Availability`, `Limit` and batches, and the built-in prices |
 | `Providers/` | One class per connection, grouped by vendor |
-| `Transport/` | How providers are reached: HTTP and CLI processes (`Call`), JSON-RPC over stdio, ACP and native batches |
+| `Transport/` | How providers are reached: HTTP and CLI processes (`Call`), streamed answers (`Streamed`), JSON-RPC over stdio, ACP and native batches |
 | `Helpers/` | JSON repair, typed schemas, `${NAME}` variables and logs |
 
 Every public type is in the `Herrick.AI` namespace, whichever folder it is in. `AddHerrickAI` is in `Microsoft.Extensions.DependencyInjection`, beside the other `Add...` methods, in `HerrickAIServiceCollectionExtensions.cs`.
 
 To add a provider, write one class in `Providers` that turns one prompt into one reply and keeps no state. `ClaudeApi` and `ClaudeCli` in `Claude.cs` are examples.
 
-- A cloud API derives from `ApiProvider` and supplies its URL, headers, request body and parser. Its rate-limit headers are read for it.
-- A CLI derives from `Provider` and runs through `Call`, which strips API keys from its environment. Implement `IQuotaCheck` if it can report its allowance without a prompt.
+- A cloud API derives from `ApiProvider` and supplies its URL, headers, request body and parser, and a `Streamed` that reads its streamed answer. Its rate-limit headers are read for it.
+- A CLI derives from `Provider` and runs through `Call`, which strips API keys from its environment. If it can stream, pass each piece of text to `call.Write`. Implement `IQuotaCheck` if it can report its allowance without a prompt.
 - Implement `IBatchApi` for a native batch API.
 
 Then add one line to the table in `Provider.Create`, and a property to `Settings`.

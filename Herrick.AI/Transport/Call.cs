@@ -10,10 +10,11 @@ namespace Herrick.AI;
 
 /// <summary>
 /// What a provider needs for one attempt: the request, the client's limits, HTTP, a scratch folder and CLI helpers.
-/// Every attempt gets a new call, so nothing carries over between prompts.
+/// Every attempt gets a new call, so nothing carries over between prompts. When the answer is streamed, the call
+/// passes on its text as it arrives.
 /// </summary>
-internal sealed class Call(HttpClient http, Settings settings, TimeProvider clock, Prompt prompt, string key = "")
-    : IDisposable
+internal sealed class Call(HttpClient http, Settings settings, TimeProvider clock, Prompt prompt, string key = "",
+    Action<string>? write = null) : IAsyncDisposable
 {
     static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
         { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
@@ -40,11 +41,25 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
     public DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
     public string Folder => (folder ??= Directory.CreateTempSubdirectory("herrick-ai-")).FullName;
     public JsonNode? Schema => prompt.Schema == null ? null : schema ??= JsonNode.Parse(prompt.Schema);
+    /// <summary>True when the answer is read as it is written, so a provider that can stream it should.</summary>
+    public bool Streams => write != null;
 
-    public void Dispose()
+    /// <summary>Passes on the next piece of a streamed answer.</summary>
+    public void Write(string text)
     {
-        try { folder?.Delete(true); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        if (text.Length > 0) write?.Invoke(text);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // A CLI that was just stopped can hold a file open a moment longer, so the folder gets a few tries.
+        for (var wait = 100; folder != null; wait *= 2)
+        {
+            try { folder.Delete(true); return; }
+            catch (DirectoryNotFoundException) { return; }
+            catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && wait <= 800) { await Task.Delay(wait); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        }
     }
 
     // ---- Prompt ----
@@ -89,19 +104,20 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         JsonNode.Parse(await http.GetStringAsync(url, ct));
 
     /// <summary>
-    /// Posts JSON and parses the answer. Rate-limit headers become the reply's limits, on success or failure.
-    /// Auth, billing, rate and server errors carry a retry time; a rejected request does not.
+    /// Posts JSON and parses the answer. With a stream, the answer is read as it arrives, as server-sent events or a
+    /// JSON object per line, and its text passed on piece by piece. Rate-limit headers become the reply's limits, on
+    /// success or failure. Auth, billing, rate and server errors carry a retry time; a rejected request does not.
     /// </summary>
-    public async Task<Reply> PostAsync(string url, object body, Func<JsonNode, Reply> parse, CancellationToken ct,
-        params (string Name, string Value)[] headers)
+    public async Task<Reply> PostAsync(string url, object body, Func<JsonNode, Reply> parse, Streamed? stream,
+        CancellationToken ct, params (string Name, string Value)[] headers)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body, options: Wire) };
         foreach (var (name, value) in headers) message.Headers.Add(name, value);
-        using var response = await http.SendAsync(message, ct);
+        using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
         var limits = ReadRateLimits(response);
-        var raw = await response.Content.ReadAsStringAsync(ct);
         if (!response.IsSuccessStatusCode)
         {
+            var raw = await response.Content.ReadAsStringAsync(ct);
             var code = (int)response.StatusCode;
             var noCredit = raw.Contains("credit balance is too low", StringComparison.OrdinalIgnoreCase)
                 || raw.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase);
@@ -110,11 +126,30 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
             throw new Miss(noCredit ? "insufficient quota" : $"HTTP {code}",
                 noCredit || code is 401 or 402 or 403 or 408 or 429 or >= 500 ? until : null, limits);
         }
-        try { return parse(JsonNode.Parse(raw) ?? throw new JsonException("Empty response.")) with { Limits = limits }; }
+        try
+        {
+            var doc = stream == null
+                ? JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) ?? throw new JsonException("Empty response.")
+                : await ReadStreamAsync(response, stream, ct);
+            return parse(doc) with { Limits = limits };
+        }
         catch (Exception e) when (e is InvalidOperationException or ArgumentOutOfRangeException or FormatException)
         {
             throw new Miss("unexpected response", limits: limits);
         }
+    }
+
+    // Each event's JSON, from a "data:" line of server-sent events or a line of its own. Blank lines, event names and
+    // the closing [DONE] are not JSON, so they are passed over.
+    async Task<JsonNode> ReadStreamAsync(HttpResponseMessage response, Streamed stream, CancellationToken ct)
+    {
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            var data = line.StartsWith("data:", StringComparison.Ordinal) ? line[5..].TrimStart() : line;
+            if (data.StartsWith('{')) stream.Read(JsonNode.Parse(data)!, this);
+        }
+        return stream.Whole ?? throw new IOException("The answer stopped before it began.");
     }
 
     IReadOnlyList<Limit>? ReadRateLimits(HttpResponseMessage response)
@@ -133,8 +168,11 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
 
     // ---- CLIs ----
 
-    /// <summary>Starts a CLI in this call's scratch folder, without any API keys in its environment.</summary>
-    public Process Start(string exe, IEnumerable<string> args)
+    /// <summary>
+    /// Starts a CLI in this call's scratch folder, without any API keys in its environment, and with any variables
+    /// the provider sets.
+    /// </summary>
+    public Process Start(string exe, IEnumerable<string> args, IReadOnlyDictionary<string, string>? environment = null)
     {
         var start = new ProcessStartInfo(Resolve(exe))
         {
@@ -145,6 +183,7 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         };
         foreach (var arg in args) start.ArgumentList.Add(arg);
         foreach (var name in VendorKeys.Concat(settings.KeyVariables)) start.Environment.Remove(name);
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>()) start.Environment[name] = value;
         return Process.Start(start) ?? throw new Miss("CLI not found", Later);
     }
 

@@ -47,6 +47,8 @@ sealed class UsageDb
         double? CostUsd, double? ApiEquivalentUsd);
     /// <summary>One value for a connection in a period, named by its local start time.</summary>
     public sealed record Point(string Bucket, string Connection, double Value);
+    /// <summary>The percentage left in one of a connection's plan windows, such as "5-hour", in a period.</summary>
+    public sealed record Reading(string Bucket, string Connection, string Window, double Value);
 
     readonly string connectionString;
 
@@ -58,9 +60,10 @@ sealed class UsageDb
         // A database from before apps were recorded gets the column.
         if (Query("SELECT 1 FROM pragma_table_info('attempts') WHERE name = 'app'", _ => 1).Count == 0)
             Run(db, "ALTER TABLE attempts ADD COLUMN app TEXT");
+        var version = Query("PRAGMA user_version", row => row.GetInt64(0))[0];
         // Herrick.AI 2 renamed the connections on this machine, so their history follows them. The pay-as-you-go
         // column keeps its old name, metered.
-        if (Query("PRAGMA user_version", row => row.GetInt64(0))[0] < 1)
+        if (version < 1)
         {
             using var transaction = db.BeginTransaction();
             foreach (var (old, renamed) in new[] { ("claude-local", "claude-cli"), ("openai-local", "openai-cli"),
@@ -70,6 +73,20 @@ sealed class UsageDb
                     Run(db, $"UPDATE OR IGNORE {table} SET connection = $new WHERE connection = $old",
                         ("$new", renamed), ("$old", old));
             Run(db, "PRAGMA user_version = 1");
+            transaction.Commit();
+        }
+        // Herrick.AI 2.0.11 names Claude Code's windows as every provider's are, so "five hour" is "5-hour" and
+        // "seven day opus" is "7-day opus", and rounds what is left to two places. Older readings follow.
+        if (version < 2)
+        {
+            using var transaction = db.BeginTransaction();
+            Run(db, """
+                UPDATE OR IGNORE limits SET name = '5-hour' || substr(name, 10) WHERE name LIKE 'five hour%';
+                UPDATE OR IGNORE limits SET name = '7-day' || substr(name, 10) WHERE name LIKE 'seven day%';
+                DELETE FROM limits WHERE name LIKE 'five hour%' OR name LIKE 'seven day%';
+                UPDATE limits SET remaining = ROUND(remaining, 2) WHERE unit = 'Percent';
+                PRAGMA user_version = 2;
+                """);
             transaction.Commit();
         }
     }
@@ -154,13 +171,13 @@ sealed class UsageDb
         ("$format", hourly ? "%Y-%m-%dT%H" : "%Y-%m-%d"), ("$since", Time(since)));
 
     /// <summary>
-    /// The percentage left in each connection's tightest plan window: every reading for a day, the lowest each hour
+    /// The percentage left in each of each connection's plan windows: every reading for a day, the lowest each hour
     /// for longer.
     /// </summary>
-    public IReadOnlyList<Point> Allowance(DateTimeOffset since, bool hourly) => Query("""
-        SELECT strftime($format, checked_at, 'localtime') AS bucket, connection, MIN(remaining)
-        FROM limits WHERE checked_at >= $since AND unit = 'Percent' GROUP BY bucket, connection ORDER BY bucket
-        """, row => new Point(row.GetString(0), row.GetString(1), row.GetDouble(2)),
+    public IReadOnlyList<Reading> Allowance(DateTimeOffset since, bool hourly) => Query("""
+        SELECT strftime($format, checked_at, 'localtime') AS bucket, connection, name, MIN(remaining)
+        FROM limits WHERE checked_at >= $since AND unit = 'Percent' GROUP BY bucket, connection, name ORDER BY bucket
+        """, row => new Reading(row.GetString(0), row.GetString(1), row.GetString(2), row.GetDouble(3)),
         ("$format", hourly ? "%Y-%m-%dT%H:%M" : "%Y-%m-%dT%H"), ("$since", Time(since)));
 
     static string Time(DateTimeOffset time) =>

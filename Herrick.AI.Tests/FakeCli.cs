@@ -1,10 +1,11 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Tests;
 
 /// <summary>
-/// Copies of the test program stand in for each CLI the SDK runs: codex, claude, gemini, grok and foundry. The
+/// Copies of the test program stand in for each CLI the SDK runs: codex, claude, gemini, grok, copilot and foundry. The
 /// tests set <see cref="Fixture"/> for the processes they start, so those copies act as a CLI. Each checks the
 /// arguments and input it gets, as the real CLI's options require, and answers as that CLI would.
 /// </summary>
@@ -21,6 +22,8 @@ static class FakeCli
     public static async Task<int> RunAsync(string[] args)
     {
         if (args.Length == 0) return 3;
+        if (args.Contains("--acp")) return await CopilotAsync(args);
+        if (args.Contains("--headless")) return await CopilotQuotaAsync(args);
         if (args.Contains("acp") || args.Contains("agent") && args.Contains("stdio")) return await AcpAsync(args);
         if (args is ["app-server", "--listen", "stdio://"])
         {
@@ -100,6 +103,14 @@ static class FakeCli
             if (!args.Contains("--no-session-persistence")) return 8;
             Console.WriteLine("""{"type":"system","subtype":"init","model":"test-model"}""");
             Console.WriteLine("""{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.25,"resetsAt":2000000000},"seven_day_opus":{"utilization":0.021,"resetsAt":2000100000}}}}""");
+            // Asked for its answer as it's written, Claude Code prints each piece, with its thinking beside them.
+            if (args.Contains("--include-partial-messages"))
+            {
+                if (typed) return 16;
+                Console.WriteLine("""{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Say it."}}}""");
+                Console.WriteLine("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"o"}}}""");
+                Console.WriteLine("""{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"k"}}}""");
+            }
             Console.WriteLine(JsonSerializer.Serialize(new { type = "result", subtype = "success", is_error = false, result = answer, structured_output = typed ? new { color = "blue" } : null, usage = new { input_tokens = 4, output_tokens = 5, cache_creation_input_tokens = 0, cache_read_input_tokens = 0 }, total_cost_usd = 0.001, duration_ms = 10 }));
         }
         else if (args[0] == "exec")
@@ -120,6 +131,101 @@ static class FakeCli
                 return 6;
             Console.WriteLine(JsonSerializer.Serialize(new { @event = "result", result = new { response = answer, usage = new { input_tokens = 9, output_tokens = 6, thinking_tokens = 3 } } }));
         }
+        return 0;
+    }
+
+    /// <summary>
+    /// Copilot is started in a home of its own inside its scratch folder, holding a copy of the sign-in, with memories
+    /// and plugins off. Nonzero when it isn't.
+    /// </summary>
+    static int CopilotHome()
+    {
+        var home = Environment.GetEnvironmentVariable("COPILOT_HOME");
+        if (home == null || !home.StartsWith(Environment.CurrentDirectory, StringComparison.OrdinalIgnoreCase)) return 22;
+        var config = Path.Combine(home, "config.json");
+        if (!File.Exists(config) || !File.ReadAllText(config).Contains("loggedInUsers")) return 23;
+        if (File.ReadAllText(Path.Combine(home, "settings.json")) != """{"memory":false}""" ||
+            Environment.GetEnvironmentVariable("COPILOT_PLUGIN_DIR_ONLY") != "true" ||
+            Environment.GetEnvironmentVariable("COPILOT_AUTO_UPDATE") != "false") return 24;
+        return 0;
+    }
+
+    /// <summary>Copilot over ACP, with no tools: its answer arrives in pieces, with its thinking beside them.</summary>
+    static async Task<int> CopilotAsync(string[] args)
+    {
+        if (CopilotHome() is not 0 and var wrong) return wrong;
+        if (!args.Contains("--stdio") || !args.Contains("--available-tools=") || !args.Contains("--no-custom-instructions"))
+            return 25;
+        async Task<JsonNode> Read(string method)
+        {
+            var message = JsonNode.Parse((await Console.In.ReadLineAsync())!)!;
+            if (message["method"]?.ToString() != method) throw new Exception("Unexpected ACP method");
+            return message;
+        }
+        void Reply(JsonNode message, object result) =>
+            Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = message["id"], result }));
+        void Update(object update) =>
+            Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", method = "session/update", @params = new { update } }));
+        Reply(await Read("initialize"), new { agentCapabilities = new { promptCapabilities = new { image = true } } });
+        Reply(await Read("session/new"), new { sessionId = "s1", configOptions = new[]
+            { new { id = "reasoning_effort", category = "thought_level" } } });
+        var model = await Read("session/set_model");
+        if (model["params"]?["modelId"]?.ToString() != "test-model") return 26;
+        Reply(model, new { });
+        var effort = await Read("session/set_config_option");
+        if (effort["params"]?["configId"]?.ToString() != "reasoning_effort" || effort["params"]?["value"]?.ToString() != "low")
+            return 27;
+        Reply(effort, new { });
+        var prompt = await Read("session/prompt");
+        Update(new { sessionUpdate = "agent_thought_chunk", content = new { type = "text", text = "Thinking it over." } });
+        Update(new { sessionUpdate = "agent_message_chunk", content = new { type = "text", text = "Hel" } });
+        Update(new { sessionUpdate = "usage_update", used = 4000, size = 872000 });
+        Update(new { sessionUpdate = "agent_message_chunk", content = new { type = "text", text = "lo" } });
+        Reply(prompt, new { stopReason = "end_turn", usage = new { inputTokens = 12, outputTokens = 3, thoughtTokens = 2,
+            cachedReadTokens = 1 } });
+        await Console.In.ReadToEndAsync();
+        return 0;
+    }
+
+    /// <summary>Copilot's headless server answering account.getQuota, in framed JSON-RPC, after a notification.</summary>
+    static async Task<int> CopilotQuotaAsync(string[] args)
+    {
+        if (CopilotHome() is not 0 and var wrong) return wrong;
+        if (!args.Contains("--stdio")) return 28;
+        var input = Console.OpenStandardInput();
+        var length = 0;
+        var line = new StringBuilder();
+        for (var one = new byte[1]; await input.ReadAsync(one) == 1;)
+        {
+            if (one[0] == '\r') continue;
+            if (one[0] != '\n') { line.Append((char)one[0]); continue; }
+            if (line.Length == 0) break;
+            length = int.Parse(line.ToString().Split(':')[1]);
+            line.Clear();
+        }
+        var request = new byte[length];
+        await input.ReadExactlyAsync(request);
+        if ((string?)JsonNode.Parse(request)?["method"] != "account.getQuota") return 29;
+        var exhausted = Environment.GetEnvironmentVariable("HERRICK_AI_COPILOT_TEST") == "exhausted";
+        var output = Console.OpenStandardOutput();
+        foreach (var message in new object[]
+        {
+            new { jsonrpc = "2.0", method = "session.lifecycle", @params = new { } },
+            new { jsonrpc = "2.0", id = 1, result = new { quotaSnapshots = new
+            {
+                chat = new { isUnlimitedEntitlement = true, remainingPercentage = 100 },
+                premium_interactions = new { isUnlimitedEntitlement = false, entitlementRequests = 40000,
+                    usedRequests = exhausted ? 40000 : 22920, remainingPercentage = exhausted ? 0 : 42.7,
+                    overageAllowedWithExhaustedQuota = true, resetDate = "2027-01-01T00:00:00.000Z" }
+            } } }
+        })
+        {
+            var body = JsonSerializer.SerializeToUtf8Bytes(message);
+            await output.WriteAsync(Encoding.ASCII.GetBytes($"Content-Length: {body.Length}\r\n\r\n"));
+            await output.WriteAsync(body);
+        }
+        await output.FlushAsync();
+        await input.CopyToAsync(Stream.Null);
         return 0;
     }
 

@@ -66,7 +66,7 @@ public sealed partial class HerrickAI
                 var bodies = new List<(string, object)>();
                 foreach (var input in inputs)
                 {
-                    using var item = new Call(http, settings, Clock, input.Prompt, key);
+                    await using var item = new Call(http, settings, Clock, input.Prompt, key);
                     bodies.Add((input.Id, await api.BodyAsync(item, timeout.Token)));
                 }
                 file?.Write(requestId, "batch-submit", new { route.Id, count = inputs.Length });
@@ -104,7 +104,7 @@ public sealed partial class HerrickAI
             ct.ThrowIfCancellationRequested();
             Result? response = null;
             string? error = null;
-            try { response = await SendAsync(input.Prompt, read, ct); }
+            try { response = await SendAsync(input.Prompt, read, null, ct); }
             catch (UnavailableException) { error = "No configured provider succeeded."; }
             results.Add(new(input.Id, response, error));
             file?.Write(requestId, "batch-item", new { customId = input.Id, status = error ?? "ok",

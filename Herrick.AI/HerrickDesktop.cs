@@ -68,19 +68,46 @@ public sealed class HerrickDesktop
     /// <summary>Sends a prompt.</summary>
     /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
     public Task<Result> QueryAsync(string prompt, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt), null, ct);
+        SendAsync(Prompt.From(prompt), null, null, ct);
 
     /// <summary>Sends a prompt followed by images: JPEG, PNG or WebP files.</summary>
     /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
     public Task<Result> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt, images), null, ct);
+        SendAsync(Prompt.From(prompt, images), null, null, ct);
 
     /// <summary>Sends text and images in your order, with any instructions and JSON schema.</summary>
     /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
     public Task<Result> QueryAsync(Prompt prompt, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(prompt);
-        return SendAsync(prompt, null, ct);
+        return SendAsync(prompt, null, null, ct);
+    }
+
+    /// <summary>
+    /// Sends a prompt, and returns the answer as it is written. A connection that can't stream, such as Codex, gives
+    /// its answer in one piece.
+    /// </summary>
+    public ResultStream StreamAsync(string prompt, CancellationToken ct = default) => Stream(Prompt.From(prompt), ct);
+
+    /// <summary>Sends a prompt followed by images, and returns the answer as it is written.</summary>
+    public ResultStream StreamAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
+        Stream(Prompt.From(prompt, images), ct);
+
+    /// <summary>
+    /// Sends text and images in your order, with any instructions, and returns the answer as it is written. A JSON
+    /// answer must be read whole, so leave the schema out.
+    /// </summary>
+    public ResultStream StreamAsync(Prompt prompt, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(prompt);
+        return Stream(prompt, ct);
+    }
+
+    ResultStream Stream(Prompt prompt, CancellationToken ct)
+    {
+        HerrickAI.Validate(prompt);
+        if (prompt.Schema != null) throw new ArgumentException("A JSON answer must be read whole: use QueryAsync for one.");
+        return new((write, token) => SendAsync(prompt, null, write, token), ct);
     }
 
     /// <summary>Asks for a <typeparamref name="T"/>: its JSON schema is enforced, and the answer read into one.</summary>
@@ -101,7 +128,7 @@ public sealed class HerrickDesktop
         if (prompt.Schema != null) throw new ArgumentException("Leave Schema out when asking for a type: the type is the schema.");
         var schema = schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));
         T data = default!;
-        var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), ct);
+        var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), null, ct);
         return new(result, data);
     }
 
@@ -146,7 +173,8 @@ public sealed class HerrickDesktop
         int ReservePercent, Price? Price, decimal? MonthlyBudget, string Status, DateTimeOffset? RetryAt,
         DateTimeOffset? CheckedAt, IReadOnlyList<Limit>? Limits, decimal? SpentThisMonth);
 
-    async Task<Result> SendAsync(Prompt prompt, Action<string>? read, CancellationToken ct)
+    // With a stream, the Desktop sends the answer as it is written, and its text goes to the stream.
+    async Task<Result> SendAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         HerrickAI.Validate(prompt);
@@ -167,12 +195,13 @@ public sealed class HerrickDesktop
             response_format = schema == null ? null : new
             {
                 type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
-            }
+            },
+            stream = stream == null ? (bool?)null : true
         }, Json);
 
         while (true)
         {
-            try { return await SendOnceAsync(body, read, ct); }
+            try { return await SendOnceAsync(body, read, stream, ct); }
             // Only when nothing was sent: a prompt that failed could fail again each time a connection reopens.
             catch (UnavailableException e) when (WaitForAvailability && e.Attempts.All(a => a.Skipped) &&
                 e.RetryAt is { } retry)
@@ -182,12 +211,12 @@ public sealed class HerrickDesktop
         }
     }
 
-    async Task<Result> SendOnceAsync(string body, Action<string>? read, CancellationToken ct)
+    async Task<Result> SendOnceAsync(string body, Action<string>? read, Action<string>? stream, CancellationToken ct)
     {
         using var request = Request(HttpMethod.Post, "v1/chat/completions");
         request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         HttpResponseMessage response;
-        try { response = await http.SendAsync(request, ct); }
+        try { response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct); }
         // Nothing was sent to a connection, so it counts as a skip, worth trying again in a minute.
         catch (HttpRequestException) when (!ct.IsCancellationRequested)
         {
@@ -196,6 +225,9 @@ public sealed class HerrickDesktop
         }
         using (response)
         {
+            if (stream != null && response.IsSuccessStatusCode &&
+                response.Content.Headers.ContentType?.MediaType == "text/event-stream")
+                return await ReadEventsAsync(response, stream, ct);
             var raw = await response.Content.ReadAsStringAsync(ct);
             JsonNode? doc;
             try { doc = JsonNode.Parse(raw); }
@@ -205,11 +237,8 @@ public sealed class HerrickDesktop
             switch (response.StatusCode)
             {
                 case HttpStatusCode.OK when attempts.Length > 0:
-                    var last = attempts[^1];
-                    var route = new Route(last.Provider ?? "", last.Mode ?? "",
-                        (string?)doc!["herrick"]!["model"] ?? last.Model ?? "", last.Effort);
-                    var result = new Result((string?)doc["choices"]?[0]?["message"]?["content"] ?? "", route,
-                        (string?)doc["model"] ?? route.Model, attempts, _ => { });
+                    var result = Answer((string?)doc!["choices"]?[0]?["message"]?["content"] ?? "", doc["herrick"]!,
+                        attempts, (string?)doc["model"]);
                     if (read != null)
                         try { read(result.AsJson()); }
                         catch (Exception e) when (e is Miss or JsonException)
@@ -226,6 +255,40 @@ public sealed class HerrickDesktop
                         (message == null ? "." : ": " + message), null, response.StatusCode);
             }
         }
+    }
+
+    // The answer, from the connection that gave it, as the Desktop names it in its herrick object.
+    static Result Answer(string text, JsonNode herrick, Attempt[] attempts, string? model)
+    {
+        var last = attempts[^1];
+        var route = new Route(last.Provider ?? "", last.Mode ?? "", (string?)herrick["model"] ?? last.Model ?? "", last.Effort);
+        return new Result(text, route, model ?? last.Model ?? route.Model, attempts, _ => { });
+    }
+
+    // The answer's text as it arrives, and in the last chunk, the connection that gave it and every attempt. An error
+    // chunk means the answering connection failed partway through.
+    async Task<Result> ReadEventsAsync(HttpResponseMessage response, Action<string> stream, CancellationToken ct)
+    {
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
+        var text = new StringBuilder();
+        Result? answer = null;
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (!line.StartsWith("data: {", StringComparison.Ordinal)) continue;
+            var chunk = JsonNode.Parse(line["data: ".Length..]);
+            var attempts = chunk?["herrick"]?["attempts"]?.Deserialize<Attempt[]>(Json) ?? [];
+            if (chunk?["error"] != null)
+                throw attempts.Length > 0 ? new UnavailableException(attempts)
+                    : new HttpRequestException("Herrick.AI.Desktop stopped the answer: " + (string?)chunk["error"]?["message"]);
+            if ((string?)chunk?["choices"]?[0]?["delta"]?["content"] is { Length: > 0 } piece)
+            {
+                text.Append(piece);
+                stream(piece);
+            }
+            if (attempts.Length > 0) answer = Answer(text.ToString(), chunk!["herrick"]!, attempts, null);
+        }
+        return answer ?? throw new HttpRequestException(
+            $"Herrick.AI.Desktop at {url} ended the answer early. An older Desktop can't stream: update it.");
     }
 
     HttpRequestMessage Request(HttpMethod method, string path)

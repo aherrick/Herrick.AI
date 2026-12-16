@@ -38,9 +38,12 @@ internal sealed class AzureFoundryApi : ApiProvider
             response_format = call.Schema is not { } schema ? null : new
             {
                 type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
-            }
+            },
+            stream = call.Streams ? true : (bool?)null,
+            stream_options = call.Streams ? new { include_usage = true } : null
         };
     }
 
     public override Reply Parse(JsonNode doc) => ChatCompletions.Parse(doc, Model);
+    protected override Streamed NewStream() => new ChatCompletions.Chunks();
 }

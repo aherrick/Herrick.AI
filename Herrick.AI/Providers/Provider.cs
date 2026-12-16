@@ -29,6 +29,7 @@ internal abstract class Provider(Route route)
         ("gemini", "cli") => new GeminiCli(route),
         ("grok", "api") => new GrokApi(route),
         ("grok", "cli") => new GrokCli(route),
+        ("copilot", "cli") => new CopilotCli(route),
         ("azureFoundry", "api") => new AzureFoundryApi(route),
         ("ollama", "local") => new OllamaServer(route),
         ("foundryLocal", "local") => new FoundryLocalServer(route),
@@ -43,16 +44,19 @@ internal interface IQuotaCheck
     Task<Quota?> ReadQuotaAsync(Call call, CancellationToken ct);
 }
 
-/// <summary>A cloud API reached with a key. Its rate-limit headers report allowance.</summary>
+/// <summary>A cloud API reached with a key. Its rate-limit headers report allowance, and it can stream its answer.</summary>
 internal abstract class ApiProvider(Route route) : Provider(route)
 {
     protected abstract string Url(Call call);
     public abstract (string Name, string Value)[] Headers(string key);
+    /// <summary>The request. When the call streams, it asks for a stream.</summary>
     public abstract Task<object> BodyAsync(Call call, CancellationToken ct);
     public abstract Reply Parse(JsonNode doc);
+    /// <summary>Reads this API's stream for one attempt.</summary>
+    protected abstract Streamed NewStream();
 
-    public override async Task<Reply> SendAsync(Call call, CancellationToken ct) =>
-        await call.PostAsync(Url(call), await BodyAsync(call, ct), Parse, ct, Headers(call.Key));
+    public override async Task<Reply> SendAsync(Call call, CancellationToken ct) => await call.PostAsync(Url(call),
+        await BodyAsync(call, ct), Parse, call.Streams ? NewStream() : null, ct, Headers(call.Key));
 
     /// <summary>Joins a reply's text blocks, leaving out thinking.</summary>
     protected static string TextOf(JsonNode? blocks) => string.Concat(blocks?.AsArray()

@@ -79,9 +79,10 @@ public enum LimitUnit
 }
 
 /// <summary>One allowance as its provider last reported it, such as a plan window or an API rate limit.</summary>
-/// <param name="Name">The same for every provider: a plan's window by its length, such as "5-hour" or "7-day", followed by
-/// the models it's for when it's for only some, as in "7-day opus"; "credits"; or an API's "requests", "tokens",
-/// "input tokens" or "output tokens". A plan that doesn't say how long its window is, like Grok's, is "plan".</param>
+/// <param name="Name">The same for every provider: a plan's window by its length, such as "5-hour", "7-day" or
+/// "1-month", followed by the models it's for when it's for only some, as in "7-day opus"; "credits"; or an API's
+/// "requests", "tokens", "input tokens" or "output tokens". A plan that doesn't say how long its window is, like
+/// Grok's, is "plan".</param>
 /// <param name="Remaining">How much is left, in <paramref name="Unit"/>.</param>
 /// <param name="Unit">What it counts.</param>
 /// <param name="ResetsAt">When it starts over, if the provider said.</param>

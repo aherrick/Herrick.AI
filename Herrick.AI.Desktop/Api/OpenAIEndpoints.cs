@@ -11,10 +11,11 @@ namespace Herrick.AI.Desktop.Api;
 /// <summary>
 /// An OpenAI-compatible chat endpoint, so any tool that takes a base URL can use your connections with failover.
 /// Each request is a fresh prompt: the conversation it carries is written out as that prompt. Images arrive as data
-/// URLs, and stay where they are in the conversation. A json_schema response format is enforced and checked. Tool
+/// URLs, and stay where they are in the conversation. A json_schema response format is enforced and checked. A
+/// streamed answer arrives as it is written, except JSON, which is checked whole and so arrives in one chunk. Tool
 /// calls are not supported. An app names itself with an X-Herrick-App header, and may send its own ai.json, as one
 /// line of JSON, in X-Herrick-Settings: its connections then answer instead of the Desktop's. An answer says which
-/// connection gave it and what every attempt cost.
+/// connection gave it and what every attempt cost, in its herrick object, which a stream sends with its last chunk.
 /// </summary>
 static class OpenAIEndpoints
 {
@@ -46,6 +47,11 @@ static class OpenAIEndpoints
         try
         {
             var chat = await ReadAsync(context.Request, folder.FullName, ct);
+            if (chat.Stream && !chat.Json)
+            {
+                await StreamAsync(context.Response, client.StreamAsync(chat.Prompt, ct), chat.StreamUsage, ct);
+                return Results.Empty;
+            }
             var result = await client.QueryAsync(chat.Prompt, ct);
             var text = chat.Json ? JsonOrText(result) : result.Text;
             context.Response.Headers["x-herrick-connection"] = result.Route.Id;
@@ -169,7 +175,7 @@ static class OpenAIEndpoints
         herrick = new { connection = result.Route.Id, model = result.Route.Model, attempts = result.Attempts }
     };
 
-    // The answer arrives whole, so a streaming client receives it as one chunk.
+    // A JSON answer is checked whole, so a streaming client receives it as one chunk.
     static IResult Events(Result result, string text, bool withUsage) => Results.Stream(async body =>
     {
         string id = Id(result), model = result.Model;
@@ -186,6 +192,50 @@ static class OpenAIEndpoints
         foreach (var data in events) await body.WriteAsync(Encoding.UTF8.GetBytes($"data: {JsonSerializer.Serialize(data)}\n\n"));
         await body.WriteAsync(Encoding.UTF8.GetBytes("data: [DONE]\n\n"));
     }, "text/event-stream");
+
+    // The answer as it is written. Nothing is sent before its first piece, so a prompt no connection can answer still
+    // gets an error status. A connection that fails after that ends the stream with an error chunk instead. Chunks
+    // name the model herrick-ai, as the connection is known only at the end, in the herrick object.
+    static async Task StreamAsync(HttpResponse response, ResultStream answer, bool withUsage, CancellationToken ct)
+    {
+        await using var pieces = answer.GetAsyncEnumerator(ct);
+        var more = await pieces.MoveNextAsync();
+        var id = "chatcmpl-" + Guid.NewGuid().ToString("N");
+        var created = Created();
+        response.ContentType = "text/event-stream";
+        response.Headers.CacheControl = "no-cache";
+
+        async Task SendAsync(object data)
+        {
+            await response.WriteAsync($"data: {JsonSerializer.Serialize(data, JsonSerializerOptions.Web)}\n\n", ct);
+            await response.Body.FlushAsync(ct);
+        }
+        object Choices(object delta, string? finish) => new[] { new { index = 0, delta, finish_reason = finish } };
+
+        try
+        {
+            for (var first = true; more; first = false, more = await pieces.MoveNextAsync())
+                await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId, choices = Choices(
+                    first ? new { role = "assistant", content = pieces.Current } : (object)new { content = pieces.Current },
+                    null) });
+        }
+        catch (UnavailableException e)
+        {
+            await SendAsync(new
+            {
+                error = new { message = "The answer stopped partway: " + e.Message, type = "failed", code = (string?)null },
+                herrick = new { attempts = e.Attempts }
+            });
+            return;
+        }
+        var result = answer.Result;
+        await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId, choices = Choices(new { }, "stop"),
+            herrick = new { connection = result.Route.Id, model = result.Route.Model, attempts = result.Attempts } });
+        if (withUsage)
+            await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId,
+                choices = Array.Empty<object>(), usage = Usage(result) });
+        await response.WriteAsync("data: [DONE]\n\n", ct);
+    }
 
     static object? Usage(Result result) => result.Usage is { InputTokens: { } input, OutputTokens: { } output }
         ? new { prompt_tokens = input, completion_tokens = output, total_tokens = input + output }

@@ -1,3 +1,6 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
 namespace Herrick.AI.Providers;
 
 /// <summary>
@@ -29,7 +32,7 @@ internal sealed class OllamaServer(Route route) : LocalServer(route)
         var user = new { role = "user", content = string.Join("\n", text), images = images.Count == 0 ? null : images };
         var body = new
         {
-            model = Model, stream = false, format = call.Schema,
+            model = Model, stream = call.Streams, format = call.Schema,
             messages = call.Prompt.Instructions is { } system
                 ? new object[] { new { role = "system", content = system }, user }
                 : [user],
@@ -42,6 +45,33 @@ internal sealed class OllamaServer(Route route) : LocalServer(route)
                 ? (string?)doc["message"]?["content"] : null;
             return new(answer ?? "", (string?)doc["model"] ?? Model,
                 new(doc["prompt_eval_count"].Long(), doc["eval_count"].Long()));
-        }, ct);
+        }, call.Streams ? new Lines() : null, ct);
+    }
+
+    /// <summary>A streamed reply: a line for each piece of its text, and a last line with its finish and counts.</summary>
+    sealed class Lines : Streamed
+    {
+        readonly StringBuilder text = new();
+        JsonObject? last;
+
+        public override void Read(JsonNode e, Call call)
+        {
+            if (e["error"] != null) throw new Miss("stream error", call.Later);
+            if ((string?)e["message"]?["content"] is { } piece)
+            {
+                text.Append(piece);
+                call.Write(piece);
+            }
+            last = e as JsonObject;
+        }
+
+        public override JsonNode? Whole
+        {
+            get
+            {
+                if (last != null) last["message"] = new JsonObject { ["content"] = text.ToString() };
+                return last;
+            }
+        }
     }
 }

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -7,8 +8,40 @@ namespace Herrick.AI.Providers;
 internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
 {
     public string BatchRoot => "https://generativelanguage.googleapis.com/v1beta/";
-    protected override string Url(Call call) => $"{BatchRoot}models/{Uri.EscapeDataString(Model)}:generateContent";
+    protected override string Url(Call call) => $"{BatchRoot}models/{Uri.EscapeDataString(Model)}:" +
+        (call.Streams ? "streamGenerateContent?alt=sse" : "generateContent");
     public override (string Name, string Value)[] Headers(string key) => [("x-goog-api-key", key)];
+
+    protected override Streamed NewStream() => new ContentStream();
+
+    /// <summary>A streamed answer: each event is a piece of the response, and the last has its finish and counts.</summary>
+    sealed class ContentStream : Streamed
+    {
+        readonly StringBuilder text = new();
+        JsonObject? last;
+
+        public override void Read(JsonNode e, Call call)
+        {
+            if (e["error"] != null) throw new Miss((string?)e["error"]?["status"] ?? "stream error", call.Later);
+            foreach (var part in e["candidates"]?[0]?["content"]?["parts"] as JsonArray ?? [])
+                if (part?["thought"]?.GetValue<bool>() != true && (string?)part?["text"] is { } piece)
+                {
+                    text.Append(piece);
+                    call.Write(piece);
+                }
+            last = e as JsonObject;
+        }
+
+        public override JsonNode? Whole
+        {
+            get
+            {
+                if (last?["candidates"]?[0] is JsonObject candidate)
+                    candidate["content"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = text.ToString() }) };
+                return last;
+            }
+        }
+    }
 
     public override async Task<object> BodyAsync(Call call, CancellationToken ct)
     {

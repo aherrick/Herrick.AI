@@ -14,10 +14,10 @@ namespace Herrick.AI;
 /// and keep it: it remembers cooldowns and allowances for its lifetime. Prompts never share history.
 /// </summary>
 /// <remarks>
-/// Allowances are known in two ways. Codex, Gemini CLI and Grok CLI can be checked for free, so a reading older than
-/// a minute is refreshed before they are tried. Everything else reports what is left in its answers and errors, such
-/// as rate-limit headers. Either way, an exhausted connection, or a plan down to its reserve, waits until its reported
-/// reset. Nothing is estimated.
+/// Allowances are known in two ways. Codex, Copilot, Gemini CLI and Grok CLI can be checked for free, so a reading
+/// older than a minute is refreshed before they are tried. Everything else reports what is left in its answers and
+/// errors, such as rate-limit headers. Either way, an exhausted connection, or a plan down to its reserve, waits until
+/// its reported reset. Nothing is estimated.
 /// </remarks>
 public sealed partial class HerrickAI
 {
@@ -97,12 +97,12 @@ public sealed partial class HerrickAI
     /// <summary>Sends a prompt to the first connection that can answer it.</summary>
     /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
     public Task<Result> QueryAsync(string prompt, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt), null, ct);
+        SendAsync(Prompt.From(prompt), null, null, ct);
 
     /// <summary>Sends a prompt followed by images (JPEG, PNG or WebP files) to the first connection that can answer it.</summary>
     /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
     public Task<Result> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt, images), null, ct);
+        SendAsync(Prompt.From(prompt, images), null, null, ct);
 
     /// <summary>
     /// Sends text and images in your order, with any instructions and JSON schema, to the first connection that can
@@ -112,7 +112,34 @@ public sealed partial class HerrickAI
     public Task<Result> QueryAsync(Prompt prompt, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(prompt);
-        return SendAsync(prompt, prompt.Schema is { } schema ? Contract(schema) : null, ct);
+        return SendAsync(prompt, prompt.Schema is { } schema ? Contract(schema) : null, null, ct);
+    }
+
+    /// <summary>
+    /// Sends a prompt to the first connection that can answer it, and returns the answer as it is written. A connection
+    /// that can't stream, such as Codex, gives its answer in one piece.
+    /// </summary>
+    public ResultStream StreamAsync(string prompt, CancellationToken ct = default) => Stream(Prompt.From(prompt), ct);
+
+    /// <summary>Sends a prompt followed by images, and returns the answer as it is written.</summary>
+    public ResultStream StreamAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
+        Stream(Prompt.From(prompt, images), ct);
+
+    /// <summary>
+    /// Sends text and images in your order, with any instructions, and returns the answer as it is written. A JSON
+    /// answer must be read whole, so leave the schema out.
+    /// </summary>
+    public ResultStream StreamAsync(Prompt prompt, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(prompt);
+        return Stream(prompt, ct);
+    }
+
+    ResultStream Stream(Prompt prompt, CancellationToken ct)
+    {
+        Validate(prompt);
+        if (prompt.Schema != null) throw new ArgumentException("A JSON answer must be read whole: use QueryAsync for one.");
+        return new((write, token) => SendAsync(prompt, null, write, token), ct);
     }
 
     /// <summary>Asks for a <typeparamref name="T"/>: its JSON schema is sent where supported, and the answer validated.</summary>
@@ -133,7 +160,7 @@ public sealed partial class HerrickAI
         if (prompt.Schema != null) throw new ArgumentException("Leave Schema out when asking for a type: the type is the schema.");
         var schema = Schema<T>();
         T data = default!;
-        var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), ct);
+        var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), null, ct);
         return new(result, data);
     }
 
@@ -152,11 +179,12 @@ public sealed partial class HerrickAI
             c.Route.MonthlyBudget == null ? null : SpentThisMonth?.Invoke(c.Route))).ToArray();
     }
 
-    async Task<Result> SendAsync(Prompt prompt, Action<string>? read, CancellationToken ct)
+    // With a stream, the answer's text is passed to it as it arrives.
+    async Task<Result> SendAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)
     {
         while (true)
         {
-            try { return await SendOnceAsync(prompt, read, ct); }
+            try { return await SendOnceAsync(prompt, read, stream, ct); }
             // Only when nothing was sent: a prompt that failed could fail again each time a connection reopens.
             catch (UnavailableException e) when (WaitForAvailability && e.Attempts.All(a => a.Skipped) &&
                 e.RetryAt is { } retry)
@@ -173,7 +201,7 @@ public sealed partial class HerrickAI
     internal static TimeSpan Pause(DateTimeOffset retry, DateTimeOffset now) =>
         TimeSpan.FromTicks(Math.Clamp((retry - now).Ticks, TimeSpan.TicksPerSecond, TimeSpan.TicksPerHour));
 
-    async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, CancellationToken ct)
+    async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         Validate(prompt);
@@ -235,9 +263,15 @@ public sealed partial class HerrickAI
             }
 
             Reply? reply = null;
+            // Once part of an answer has been passed on, no other connection can take over.
+            var wrote = false;
             try
             {
-                using var call = new Call(http, settings, Clock, prompt, Key(route));
+                await using var call = new Call(http, settings, Clock, prompt, Key(route), stream == null ? null : text =>
+                {
+                    wrote = true;
+                    stream(text);
+                });
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(call.Timeout);
                 file?.Write(requestId, "start", new { route.Id, route.Model, route.Effort, PayAsYouGo = Bills(connection) });
@@ -248,6 +282,8 @@ public sealed partial class HerrickAI
                 timer.Stop();
                 if (reply.Limits != null) connection.Remember(reply.Limits, false, Now, Later);
                 if (string.IsNullOrWhiteSpace(reply.Text)) throw new Miss("empty response");
+                // A connection that can't stream gives its answer whole.
+                if (!wrote) call.Write(reply.Text);
                 CleanJson? clean = null;
                 if (read != null)
                 {
@@ -282,6 +318,7 @@ public sealed partial class HerrickAI
                 connection.CoolDown(Later, status);
                 Report(status);
             }
+            if (wrote) throw new UnavailableException(attempts.ToArray());
             return null;
         }
     }
@@ -340,7 +377,7 @@ public sealed partial class HerrickAI
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(QuotaCheckTimeout);
-                using var call = new Call(http, settings, Clock, Prompt.None);
+                await using var call = new Call(http, settings, Clock, Prompt.None);
                 quota = await check.ReadQuotaAsync(call, timeout.Token);
             }
             catch (Exception) when (!ct.IsCancellationRequested) { }
