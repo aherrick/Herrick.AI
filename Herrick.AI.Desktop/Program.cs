@@ -12,8 +12,8 @@ static class Program
     [STAThread]
     static int Main(string[] args)
     {
-        // First, as Velopack requires: the installer runs the app to install, update and uninstall it, and a downloaded
-        // update is installed here. Uninstalling takes the app out of Start with Windows. Your data folder stays.
+        // First, as Velopack requires: the installer runs the app to install, update and uninstall it. Uninstalling
+        // takes the app out of Start with Windows. Your data folder stays.
         VelopackApp.Build()
             .OnBeforeUninstallFastCallback(_ => { if (StartWithWindows.IsOn) StartWithWindows.Set(false); })
             .Run();

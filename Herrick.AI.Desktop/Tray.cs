@@ -37,29 +37,16 @@ sealed class Tray : ApplicationContext
         startup.Click += (_, _) => Toggle(startup);
         menu.Items.Add(startup);
         menu.Items.Add(new ToolStripSeparator());
-        // Looks for a new version and asks before it downloads it, installs it and restarts. Once the timed check has
-        // downloaded one, it says so, and installs it at once.
-        var update = new ToolStripMenuItem(UpdateText(updates));
+        var update = new ToolStripMenuItem("Check for updates");
         update.Click += async (_, _) => await UpdateAsync(update, updates, ui);
         menu.Items.Add(update);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Shell.Open(options.Url); };
         poller.Checked += () => ui.Post(_ => icon.Text = Summary(poller), null);
-        updates.Downloaded += () => ui.Post(_ =>
-        {
-            if (updates.Ready is not { } version || !update.Enabled) return;
-            update.Text = UpdateText(updates);
-            icon.ShowBalloonTip(5000, "Herrick.AI", $"Version {version.Version} is ready. It installs the next time " +
-                "Herrick.AI starts, or choose Restart to update.", ToolTipIcon.Info);
-        }, null);
     }
 
-    static string UpdateText(Updates updates) =>
-        updates.Ready is { } version ? $"Restart to update to {version.Version}" : "Check for updates";
-
-    // A version the timed check downloaded installs at once, as the menu says. Otherwise this looks: a new version is
-    // offered in a dialog, and a notification says when this one is up to date. Installing exits for the installer,
-    // which starts the new version.
+    // Looks for a new version. A notification says when this one is up to date; a new one is offered in a dialog, then
+    // downloaded and installed. Installing exits for the installer, which starts the new version.
     async Task UpdateAsync(ToolStripMenuItem update, Updates updates, SynchronizationContext ui)
     {
         if (!updates.IsInstalled)
@@ -71,23 +58,20 @@ sealed class Tray : ApplicationContext
         update.Enabled = false;
         try
         {
-            if (updates.Ready == null)
+            update.Text = "Checking for updates…";
+            if (await updates.CheckAsync() is not { } found)
             {
-                update.Text = "Checking for updates…";
-                if (await updates.CheckAsync() is not { } found)
-                {
-                    icon.ShowBalloonTip(5000, "Herrick.AI", $"Herrick.AI {updates.Version} is up to date.", ToolTipIcon.Info);
-                    return;
-                }
-                var version = found.TargetFullRelease.Version;
-                if (!AskToUpdate(version.ToString(), updates.Version)) return;
-                icon.ShowBalloonTip(5000, "Herrick.AI", $"Downloading {version}. Herrick.AI restarts when it's done.",
-                    ToolTipIcon.Info);
-                await updates.DownloadAsync(found, percent => ui.Post(_ => update.Text = $"Downloading… {percent}%", null),
-                    CancellationToken.None);
+                icon.ShowBalloonTip(5000, "Herrick.AI", $"Herrick.AI {updates.Version} is up to date.", ToolTipIcon.Info);
+                return;
             }
-            update.Text = $"Updating to {updates.Ready!.Version}…";
-            updates.InstallAndRestart();
+            var version = found.TargetFullRelease.Version;
+            if (!AskToUpdate(version.ToString(), updates.Version)) return;
+            icon.ShowBalloonTip(5000, "Herrick.AI", $"Downloading {version}. Herrick.AI restarts when it's done.",
+                ToolTipIcon.Info);
+            await updates.DownloadAsync(found, percent => ui.Post(_ => update.Text = $"Downloading… {percent}%", null),
+                CancellationToken.None);
+            update.Text = $"Updating to {version}…";
+            updates.InstallAndRestart(found);
             ExitThread();
         }
         catch (Exception e)
@@ -96,7 +80,7 @@ sealed class Tray : ApplicationContext
         }
         finally
         {
-            update.Text = UpdateText(updates);
+            update.Text = "Check for updates";
             update.Enabled = true;
         }
     }
