@@ -42,7 +42,7 @@ sealed class Tray : ApplicationContext
         menu.Items.Add(update);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Shell.Open(options.Url); };
-        poller.Checked += () => ui.Post(_ => icon.Text = Summary(poller.Error, poller.Latest), null);
+        poller.Checked += () => ui.Post(_ => icon.Text = Summary(updates.Version, poller.Error, poller.Latest), null);
     }
 
     // Looks for a new version. A notification says when this one is up to date; a new one is offered in a dialog, then
@@ -109,12 +109,13 @@ sealed class Tray : ApplicationContext
         }
     }
 
-    // The icon's tip: which connections in the Desktop's own ai.json, the one apps that send no settings use, can answer
-    // now, and why the others can't. Windows shows at most 127 characters, so a long list is shortened.
-    static string Summary(string? error, IReadOnlyList<Availability> latest)
+    // The icon's tip: the version, then which connections in the Desktop's own ai.json, the default config that apps
+    // sending no settings use, can answer now, and why the others can't. Windows shows at most 127 characters, so a long
+    // list is shortened.
+    static string Summary(string? version, string? error, IReadOnlyList<Availability> latest)
     {
-        const string title = "Herrick.AI · default AI setup";
-        if (error != null) return "Herrick.AI: the allowance check failed";
+        var title = $"Herrick.AI {(version == null ? "(build)" : "v" + version)} · default config";
+        if (error != null) return title + "\nThe allowance check failed";
         if (latest.Count == 0) return title + "\nNothing is set up in ai.json";
         var ready = latest.Where(a => a.IsAvailable).Select(a => a.Route.Id).ToList();
         var notReady = latest.Where(a => !a.IsAvailable).ToList();

@@ -42,7 +42,10 @@ static class OpenAIEndpoints
         Gateway.App.Value = App(context.Request);
         HerrickAI client;
         try { client = gateway.For(context.Request); }
-        catch (JsonException e) { return Error(400, "The app's ai.json: " + e.Message, "invalid_request_error"); }
+        catch (Exception e) when (e is JsonException or ArgumentException)
+        {
+            return Error(400, "The app's ai.json: " + e.Message, "invalid_request_error");
+        }
         var folder = Directory.CreateTempSubdirectory("herrick-ai-desktop-");
         try
         {

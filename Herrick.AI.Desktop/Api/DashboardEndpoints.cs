@@ -36,7 +36,8 @@ static class DashboardEndpoints
         {
             HerrickAI client;
             try { client = gateway.For(context.Request); }
-            catch (JsonException e)
+            // Settings that read as JSON but can't be used, such as an AI with neither cli nor api, are the app's to fix.
+            catch (Exception e) when (e is JsonException or ArgumentException)
             {
                 return Results.BadRequest(new { error = new { message = "The app's ai.json: " + e.Message } });
             }

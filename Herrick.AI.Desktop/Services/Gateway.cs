@@ -56,6 +56,8 @@ sealed class Gateway : IDisposable
 
     /// <summary>The client for the ai.json a request carries, or the Desktop's own when it carries none.</summary>
     /// <exception cref="System.Text.Json.JsonException">The app's ai.json isn't valid settings. The message says why.</exception>
+    /// <exception cref="ArgumentException">The app's ai.json can't be used, such as an AI with neither cli nor api. The
+    /// message says why.</exception>
     public HerrickAI For(HttpRequest request)
     {
         if (request.Headers[SettingsHeader].ToString() is not { Length: > 0 } json) return Client;
