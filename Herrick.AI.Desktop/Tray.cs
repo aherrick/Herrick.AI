@@ -42,7 +42,7 @@ sealed class Tray : ApplicationContext
         menu.Items.Add(update);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Shell.Open(options.Url); };
-        poller.Checked += () => ui.Post(_ => icon.Text = Summary(poller), null);
+        poller.Checked += () => ui.Post(_ => icon.Text = Summary(poller.Error, poller.Latest), null);
     }
 
     // Looks for a new version. A notification says when this one is up to date; a new one is offered in a dialog, then
@@ -109,9 +109,21 @@ sealed class Tray : ApplicationContext
         }
     }
 
-    static string Summary(Poller poller) => poller.Error != null
-        ? "Herrick.AI: the allowance check failed"
-        : $"Herrick.AI: {poller.Latest.Count(a => a.IsAvailable)} of {poller.Latest.Count} connections available";
+    // The icon's tip: which connections in the Desktop's own ai.json, the one apps that send no settings use, can answer
+    // now, and why the others can't. Windows shows at most 127 characters, so a long list is shortened.
+    static string Summary(string? error, IReadOnlyList<Availability> latest)
+    {
+        const string title = "Herrick.AI · default AI setup";
+        if (error != null) return "Herrick.AI: the allowance check failed";
+        if (latest.Count == 0) return title + "\nNothing is set up in ai.json";
+        var ready = latest.Where(a => a.IsAvailable).Select(a => a.Route.Id).ToList();
+        var notReady = latest.Where(a => !a.IsAvailable).ToList();
+        string Tip(bool reasons) => $"{title}\nReady: {(ready.Count > 0 ? string.Join(", ", ready) : "none")}" +
+            (notReady.Count == 0 ? "" : "\nNot ready: " +
+                string.Join(", ", notReady.Select(a => reasons ? $"{a.Route.Id} ({a.Status})" : a.Route.Id)));
+        return new[] { Tip(reasons: true), Tip(reasons: false), $"{title}\n{ready.Count} of {latest.Count} ready" }
+            .First(tip => tip.Length <= 127);
+    }
 
     protected override void ExitThreadCore()
     {
