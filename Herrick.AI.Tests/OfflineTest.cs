@@ -69,7 +69,7 @@ public abstract class OfflineTest : IDisposable
     /// <summary>How a setting names an environment variable: ${NAME}.</summary>
     protected static string Var(string name) => "${" + name + "}";
 
-    /// <summary>An API connection with the fake key, allowed to run unless told to follow the settings' allowPayAsYouGo.</summary>
+    /// <summary>An API connection with the fake key. It runs unless allowPayAsYouGo is false.</summary>
     protected static ProviderSettings Api(bool? allowPayAsYouGo = true, string? endpoint = null) =>
         new("test-model", "low", Api: new(Var(Key), endpoint, AllowPayAsYouGo: allowPayAsYouGo));
 

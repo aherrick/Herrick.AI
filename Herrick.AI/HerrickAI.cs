@@ -9,9 +9,10 @@ namespace Herrick.AI;
 
 /// <summary>
 /// Sends each prompt to the first configured connection that can take it, and moves on when one is unavailable or
-/// fails. Plans and local models go first, in the order of your settings. Anything pay-as-you-go (an API, and a plan's
-/// paid overage) goes last, again in your order, and only with allowPayAsYouGo, within any monthly budget. Create one
-/// and keep it: it remembers cooldowns and allowances for its lifetime. Prompts never share history.
+/// fails. Plans and local models go first, in the order of your settings. Anything pay-as-you-go goes last, again in
+/// your order, within any monthly budget: every API in your settings, and a plan's paid overage only with
+/// allowPayAsYouGo. Create one and keep it: it remembers cooldowns and allowances for its lifetime. Prompts never
+/// share history.
 /// </summary>
 /// <remarks>
 /// Allowances are known in two ways. Codex, Copilot, Gemini CLI and Grok CLI can be checked for free, so a reading

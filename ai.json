@@ -1,11 +1,11 @@
 // Herrick.AI settings. What you've already paid for is tried first, top to bottom: each provider's cli, signed in to
-// your plan, and models on this machine. Pay-as-you-go APIs come after, in the same order. Leave out a provider, or
-// its cli or api, to never use it.
+// your plan, and models on this machine. APIs come after, in the same order, and every api in the file may spend, so
+// the paid ones here are commented out until you want them. Leave out a provider, or its cli or api, to never use it.
 {
   "logToFile": true,
   "logDirectory": null,       // null: Herrick.AI\logs in the local app data folder
   "fetchQuota": true,
-  "allowPayAsYouGo": false,   // nothing may cost money, unless a connection allows it itself
+  "allowPayAsYouGo": false,   // a plan's paid overage, once its allowance runs out. An api needs no permission
   "reservePercent": 0,        // how much of each plan window to keep for yourself
   "timeoutSeconds": 300,
   "cooldownSeconds": 300,
@@ -15,50 +15,48 @@
     "model": "gemini-4-hydrogen-low",
     "cli": { "cliPath": null },
     "api": {
-      "key": "${HERRICK_AI_GEMINI_FREE_KEY}",   // ${NAME} reads the key from an environment variable
-      "allowPayAsYouGo": true,                  // a free key can't charge, so it may run
-      "model": "gemini-3.5-flash-lite",
+      "key": "${HERRICK_AI_GEMINI_FREE_KEY}",   // ${NAME} reads the key from an environment variable. A free key
+      "model": "gemini-3.5-flash-lite",         // can't charge, so it runs once the variable is set
       "effort": "low"
     }
   },
   "grok": {
     "model": "grok-4.7",
-    "cli": {},
-    "api": {
-      "key": "${HERRICK_AI_GROK_KEY}",
-      "price": null               // per million tokens, as { "input": 1, "output": 2 }, for models Herrick.AI doesn't know
-    }
+    "cli": {}
+    // "api": {
+    //   "key": "${HERRICK_AI_GROK_KEY}",
+    //   "price": null            // per million tokens, as { "input": 1, "output": 2 }, for models Herrick.AI doesn't know
+    // }
   },
   "foundryLocal": { "model": "qwen2.5-7b" },
   "openai": {
     "model": "gpt-5.6-luna",
-    "cli": {},
-    "api": {
-      "key": "${HERRICK_AI_OPENAI_KEY}",
-      "model": "gpt-6.1-sol",
-      "effort": "medium"
-    }
+    "cli": {}
+    // "api": {
+    //   "key": "${HERRICK_AI_OPENAI_KEY}",
+    //   "model": "gpt-6.1-sol",
+    //   "effort": "medium"
+    // }
   },
   "claude": {
     "model": "claude-opus-5-5",
     "effort": "low",
-    "cli": { "reservePercent": 25 },   // stops with 25% of a window left, which stays yours
-    "api": { "key": "${HERRICK_AI_CLAUDE_KEY}" }
+    "cli": { "reservePercent": 25 }   // stops with 25% of a window left, which stays yours
+    // "api": { "key": "${HERRICK_AI_CLAUDE_KEY}" }
   },
   "copilot": {
     "model": "claude-sonnet-5.5",   // any model your Copilot plan offers
     "effort": "low",
     "cli": {}                       // the Copilot CLI, signed in with copilot login. It has no api.
   },
-  "ollama": { "model": "qwen3-vl:8b", "endpoint": "http://localhost:11434" },
-  "azureFoundry": {
-    "model": "gpt-6.1-sol",
-    "effort": "medium",
-    "api": {
-      "key": "${HERRICK_AI_FOUNDRY_KEY}",
-      "endpoint": "${HERRICK_AI_FOUNDRY_V1}",
-      "allowPayAsYouGo": false,   // true lets it spend,
-      "monthlyBudget": null       // up to this many dollars a month, such as 25
-    }
-  }
+  "ollama": { "model": "qwen3-vl:8b", "endpoint": "http://localhost:11434" }
+  // "azureFoundry": {
+  //   "model": "gpt-6.1-sol",
+  //   "effort": "medium",
+  //   "api": {
+  //     "key": "${HERRICK_AI_FOUNDRY_KEY}",
+  //     "endpoint": "${HERRICK_AI_FOUNDRY_V1}",
+  //     "monthlyBudget": null   // the most it may spend a month, in dollars, such as 25
+  //   }
+  // }
 }

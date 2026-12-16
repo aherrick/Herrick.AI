@@ -6,8 +6,8 @@ namespace Herrick.AI;
 
 /// <summary>
 /// Your connections and limits, usually read from ai.json. What you have already paid for goes first, in the order
-/// written: providers top to bottom, a provider's cli before its api, and local models. Pay-as-you-go connections
-/// come after them, in the same order. Leave a provider or connection out to never use it.
+/// written: providers' clis top to bottom, and local models. APIs come after them, in the same order, and each api in
+/// the file may spend. Leave a provider or connection out to never use it.
 /// </summary>
 public sealed class Settings
 {
@@ -74,8 +74,8 @@ public sealed class Settings
     /// <summary>Read allowances that can be checked for free before sending. On by default.</summary>
     public bool FetchQuota { get; init; } = true;
     /// <summary>
-    /// Allow spending money: an API, which may charge for any prompt, and a plan's paid overage once its allowance runs
-    /// out. Off by default. A connection's own allowPayAsYouGo replaces this one.
+    /// Allow a plan's paid overage, once its allowance runs out. Off by default. A cli's own allowPayAsYouGo replaces
+    /// this one. An API doesn't need it: writing an api in the file is what lets it spend.
     /// </summary>
     public bool AllowPayAsYouGo { get; init; }
     /// <summary>
@@ -208,7 +208,7 @@ public sealed record ProviderSettings(string Model, string? Effort = null, CliSe
                 ReservePercent: cli.ReservePercent ?? settings.ReservePercent));
         if (Api is { } api)
             routes.Add(new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
-                api.AllowPayAsYouGo ?? settings.AllowPayAsYouGo, Endpoint: api.Endpoint,
+                api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
                 Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget)
                 { Key = api.Key });
         return routes.Select(Settings.Valid).ToArray();
@@ -227,17 +227,17 @@ public sealed record CliSettings(string? CliPath = null, string? Model = null, s
     int? ReservePercent = null, bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null);
 
 /// <summary>
-/// A cloud API. Any API may charge for a prompt, so it runs only with allowPayAsYouGo, here or for the whole file. A
-/// free key can't charge, so give it allowPayAsYouGo. A setting here replaces the provider's, or the file's.
+/// A cloud API, which may charge for any prompt. Writing it in the file lets it spend, after every plan and local
+/// model has had its turn, whatever the file's allowPayAsYouGo says. A setting here replaces the provider's.
 /// </summary>
 /// <param name="Key">The API key. Write "${NAME}" to read it from that environment variable, so it stays out of the file.</param>
 /// <param name="Endpoint">The API's URL. Azure AI Foundry needs one, ending in /openai/v1/. It may hold ${NAME}.</param>
 /// <param name="Model">This API's own model. For Azure AI Foundry, the deployment's name.</param>
 /// <param name="Effort">This API's own reasoning level.</param>
-/// <param name="AllowPayAsYouGo">Let this API run, which may cost money.</param>
+/// <param name="AllowPayAsYouGo">On unless set to false, which keeps this API in the file without using it.</param>
 /// <param name="MonthlyBudget">
-/// The most it may spend in a calendar month, in US dollars. It needs allowPayAsYouGo, and a price unless Herrick.AI
-/// knows the model's. The client must be told what was spent: Herrick.AI.Desktop does that.
+/// The most it may spend in a calendar month, in US dollars. It needs a price unless Herrick.AI knows the model's.
+/// The client must be told what was spent: Herrick.AI.Desktop does that.
 /// </param>
 /// <param name="Price">This API's own price.</param>
 public sealed record ApiSettings(string Key, string? Endpoint = null, string? Model = null, string? Effort = null,

@@ -86,7 +86,7 @@ public class RoutingTests : OfflineTest
     {
         var never = new Stub((_, _) => throw new Exception("Unexpected request"));
         using var http = new HttpClient(never);
-        var filtered = new HerrickAI(new() { OpenAI = Api(null), Claude = Api(null), Grok = Api() }, http)
+        var filtered = new HerrickAI(new() { OpenAI = Api(false), Claude = Api(false), Grok = Api() }, http)
         {
             CanUse = _ => false
         };
@@ -94,7 +94,7 @@ public class RoutingTests : OfflineTest
         Assert.True(e.Attempts.Count == 3, "Pay-as-you-go gate, preflight and aggregate failure");
         var snapshot = await new HerrickAI(new()
         {
-            OpenAI = Api(null), Grok = new("m", Api: new(Var("HERRICK_AI_UNSET_KEY"), AllowPayAsYouGo: true)),
+            OpenAI = Api(false), Grok = new("m", Api: new(Var("HERRICK_AI_UNSET_KEY"))),
             Ollama = new("local-model")
         }, http).GetAvailabilityAsync(refresh: true);
         Assert.True(snapshot.Select(a => $"{a.Route.Id}:{a.Status}").SequenceEqual(
@@ -213,7 +213,7 @@ public class RoutingTests : OfflineTest
     [Fact]
     public async Task PlansGoBeforePayAsYouGo()
     {
-        var ordered = new HerrickAI(new() { OpenAI = Api(null), Gemini = Cli(), AllowPayAsYouGo = true })
+        var ordered = new HerrickAI(new() { OpenAI = Api(null), Gemini = Cli() })
         {
             CanUse = _ => false
         };
@@ -271,7 +271,7 @@ public class RoutingTests : OfflineTest
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => spent.QueryAsync("three", cancel.Token));
         var refused = await Assert.ThrowsAsync<UnavailableException>(() =>
-            new HerrickAI(new() { OpenAI = Api(null) }, http) { WaitForAvailability = true }.QueryAsync("four"));
+            new HerrickAI(new() { OpenAI = Api(false) }, http) { WaitForAvailability = true }.QueryAsync("four"));
         Assert.True(refused.Attempts is [{ Status: "pay-as-you-go not allowed" }] && calls == 2,
             "A wait can be cancelled, and nothing waits for a connection that won't open by itself");
     }

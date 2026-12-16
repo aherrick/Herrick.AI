@@ -154,7 +154,7 @@ public class BatchTests : OfflineTest
         var requests = await Requests();
         var never = new Stub((_, _) => throw new Exception("Unexpected network request"));
         using var http = new HttpClient(never);
-        var disallowed = new HerrickAI(new() { OpenAI = Api(null) }, http);
+        var disallowed = new HerrickAI(new() { OpenAI = Api(false) }, http);
         var disallowedJob = await disallowed.SubmitBatchAsync(requests);
         Assert.True(disallowedJob.IsIndividual &&
             (await disallowed.GetBatchResultsAsync(disallowedJob)).All(r => r.Response == null && r.Error != null),

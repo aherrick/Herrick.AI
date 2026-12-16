@@ -72,7 +72,7 @@ Foundry Local and Ollama run models on this computer. Name the model to use, as 
 
 ```jsonc
 {
-  "allowPayAsYouGo": false,      // nothing that bills per prompt, unless a connection says otherwise
+  "allowPayAsYouGo": false,      // no plan runs into paid overage
   "claude": {
     "model": "claude-opus-5-5",
     "effort": "medium",
@@ -83,7 +83,6 @@ Foundry Local and Ollama run models on this computer. Name the model to use, as 
     "api": {
       "key": "${MY_FOUNDRY_KEY}",
       "endpoint": "${MY_FOUNDRY_URL}",
-      "allowPayAsYouGo": true,
       "monthlyBudget": 150
     }
   }
@@ -99,9 +98,9 @@ Claude Code answers first. When its plan is down to 25%, or it fails, Azure Foun
 | Add or remove an entry | What is in the file is tried. What isn't is never tried. There is no `enabled` setting. |
 | Position in JSON | Every `cli` and local model top to bottom, then every `api` top to bottom. No priority numbers. |
 | `model` / `effort` | On a provider, and inside its `cli` or `api` to use another. Omit `effort` for the provider's default. |
-| `allowPayAsYouGo` | Off by default. Allows what bills per prompt: an API, or a plan's paid overage. Set it at the top for every connection, or in one `cli` or `api`. |
+| `allowPayAsYouGo` | Off by default. Lets a plan run into its paid overage. Set it at the top for every `cli`, or in one `cli`. An `api` doesn't need it: being in the file lets it spend. Give an `api` `"allowPayAsYouGo": false` to keep it in the file without using it. |
 | `reservePercent` | How much of a plan to keep for yourself, from 0 to 100. At the top for every CLI, or in one `cli`. |
-| `monthlyBudget` | The most one `cli` or `api` may spend in a calendar month, in dollars. Needs `allowPayAsYouGo` and a price. |
+| `monthlyBudget` | The most one `cli` or `api` may spend in a calendar month, in dollars. Needs a price, and on a `cli`, `allowPayAsYouGo`. |
 | `price` | Dollars per million tokens, `input`, `output` and optionally `cachedInput`, on a provider or in its `cli` or `api`. Fills in a cost an answer didn't report. |
 | `key` | An API's key. `"${MY_API_KEY}"` reads it from that environment variable. |
 | `cliPath` / `endpoint` | A CLI or server that isn't the usual one. Leave them out, or `null`, for the defaults. Azure Foundry needs its `endpoint`. |
@@ -111,17 +110,17 @@ Claude Code answers first. When its plan is down to 25%, or it fails, Azure Foun
 
 `${NAME}` works in `key`, `endpoint`, `cliPath` and `logDirectory`. It is read each time it is used, from the app's environment, then on Windows from your user variables, so a key set with `setx` works without restarting anything. You can write a key itself instead, but then keep the file private. `ai.json` may have `//` comments and trailing commas.
 
-What you already pay for always comes first. With `allowPayAsYouGo` on, APIs and a plan's paid overage are tried only after every plan and local model has had its turn, however high they are in the file. A plan that bills overage once it runs out, such as Grok pay-as-you-go, Codex credits or Copilot's paid premium requests, counts as pay-as-you-go from that point: without `allowPayAsYouGo`, the SDK moves on instead. Check your account's billing and overage settings too.
+What you already pay for always comes first. APIs, and a plan's paid overage, are tried only after every plan and local model has had its turn, however high they are in the file. Every `api` in the file may spend: writing it there is the permission, so leave out an API you don't want to pay for. A plan that bills overage once it runs out, such as Grok pay-as-you-go, Codex credits or Copilot's paid premium requests, counts as pay-as-you-go from that point: without `allowPayAsYouGo`, the SDK moves on instead. Check your account's billing and overage settings too.
 
-A free-tier API key costs nothing, so give its `api` `"allowPayAsYouGo": true`. Herrick.AI can't tell it from a paid key, so its answers are counted at the model's list price where one is known.
+A free-tier API key works like any other `api`. Herrick.AI can't tell it from a paid key, so its answers are counted at the model's list price where one is known.
 
 `reservePercent` keeps part of a plan for your own use, as for chatting with Claude yourself. With `"reservePercent": 25`, a plan window with 25% or less left is skipped as `reserve reached` until that window resets, and the plan's paid overage is never used. It reads the percentages that Codex, Claude Code, Copilot, Gemini and Grok report.
 
-A monthly budget caps what one connection spends, as when a monthly credit pays for it. It needs `allowPayAsYouGo` on that connection, and a price, because most APIs don't say what an answer cost. Herrick.AI knows the list prices of `gpt-6.1-sol`, `gpt-5.6-luna`, `claude-opus-5-5` and `gemini-3.5-flash-lite`, as of December 2026. Give a `price` for any other model, or to replace one of those. The client must also know what was spent this month: set `ai.SpentThisMonth`, or send prompts through [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app), which records every answer's cost. Without either, a connection with a budget is skipped as `budget not tracked`. Once its spending reaches the budget, it is skipped as `monthly budget reached` until local midnight on the first of next month.
+A monthly budget caps what one connection spends, as when a monthly credit pays for it. It needs a price, because most APIs don't say what an answer cost. Herrick.AI knows the list prices of `gpt-6.1-sol`, `gpt-5.6-luna`, `claude-opus-5-5` and `gemini-3.5-flash-lite`, as of December 2026. Give a `price` for any other model, or to replace one of those. The client must also know what was spent this month: set `ai.SpentThisMonth`, or send prompts through [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app), which records every answer's cost. Without either, a connection with a budget is skipped as `budget not tracked`. Once its spending reaches the budget, it is skipped as `monthly budget reached` until local midnight on the first of next month.
 
 For Azure Foundry, `endpoint` is an HTTPS URL ending in `/openai/v1/`, and `model` is your deployment name.
 
-The supplied [ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json) lists every provider and every setting, with `null` where the default applies, and comments on what each does. Out of the box nothing spends money: the APIs are off and the free-tier Gemini API waits for its key, so only the CLIs and local models run. Add, remove or move entries to choose your chain. Remove a provider to stop using it, or just its `cli` or `api` to stop that connection. The SDK stops at the first valid response.
+The supplied [ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json) lists every provider and every setting, with `null` where the default applies, and comments on what each does. Out of the box nothing spends money: the paid APIs are commented out and the free-tier Gemini API waits for its key, so only the CLIs and local models run. Add, remove or move entries to choose your chain. Remove a provider to stop using it, or just its `cli` or `api` to stop that connection. The SDK stops at the first valid response.
 
 ## Allowances, cache and logs
 
@@ -149,7 +148,7 @@ A limit's name is the same whichever provider reports it. A plan's window is nam
 | `allowance exhausted` | Its plan is used up until `RetryAt` |
 | `reserve reached` | What's left is the `reservePercent` you keep, until the window resets |
 | A failure, such as `HTTP 429` | It failed, and waits for the reset it reported, or `cooldownSeconds` |
-| `pay-as-you-go not allowed` | It would bill per prompt, and `allowPayAsYouGo` is off |
+| `pay-as-you-go not allowed` | It's an `api` with `"allowPayAsYouGo": false` |
 | `key unavailable` | Its `key` is empty, as when its variable isn't set |
 | `budget not tracked` / `monthly budget reached` | See the monthly budget above |
 
@@ -220,7 +219,7 @@ The APIs, Claude Code, Copilot, Foundry Local and Ollama send their answers piec
 
 Use the same client to submit work and retrieve results. Native batches use the **OpenAI, Claude and Gemini APIs**. If none is available or accepts the batch, the SDK runs items **one at a time through your configured providers**, including CLIs and local models. No extra setup is required for this fallback.
 
-For native batches, add an `api` connection in `ai.json` with its key and `allowPayAsYouGo`. CLI subscriptions do not pay for native API batches. A batch's cost is known only later, so an API with a `monthlyBudget` doesn't take one: it is skipped as `budget can't limit a batch`, and the prompts run one at a time instead, each within the budget.
+For native batches, add an `api` connection in `ai.json` with its key. CLI subscriptions do not pay for native API batches. A batch's cost is known only later, so an API with a `monthlyBudget` doesn't take one: it is skipped as `budget can't limit a batch`, and the prompts run one at a time instead, each within the budget.
 
 ```csharp
 var job = await ai.SubmitBatchAsync<House>(
@@ -328,6 +327,10 @@ The first run copies the sample `ai.json` into the data folder. It answers apps 
 
 The server answers only requests addressed to this machine, and refuses requests from other web pages.
 
+## Upgrading to 2.0.13
+
+An `api` in `ai.json` now runs without `allowPayAsYouGo`: being in the file is what lets it spend. Before, one without `"allowPayAsYouGo": true`, on it or at the top of the file, was skipped as `pay-as-you-go not allowed`. Take out any `api` you were keeping that way, or give it `"allowPayAsYouGo": false`. The top-level `allowPayAsYouGo` now decides only a plan's paid overage. Herrick.AI.Desktop's own `ai.json`, copied from the sample when it was installed, may list the Grok, OpenAI and Claude APIs: they run if their keys' variables are set.
+
 ## Upgrading from 1.x
 
 Version 2 renames settings so they say what they do. An `ai.json` from 1.x doesn't load, and the error lists every change it needs, such as:
@@ -346,10 +349,10 @@ Herrick.AI.Desktop shows the same list when it starts.
 | `local` in a cloud provider | `cli` |
 | `local` in Foundry Local or Ollama | What was inside it, beside `model` |
 | `allowMetered` | `allowPayAsYouGo` |
-| `metered` | Removed. Every `api` is pay-as-you-go, so give a free key's `api` `"allowPayAsYouGo": true`. |
+| `metered` | Removed. Every `api` is pay-as-you-go, and may spend because it's in the file. |
 | `"keyEnv": "NAME"`, `"endpointEnv": "NAME"` | `"key": "${NAME}"`, `"endpoint": "${NAME}"` |
 | `"model": "auto"` | The model's name |
-| A `monthlyBudget` without `allowMetered` | Add `"allowPayAsYouGo": true` beside it |
+| A `monthlyBudget` without `allowMetered` | Nothing on an `api`. On a `cli`, add `"allowPayAsYouGo": true` beside it |
 | `Metered` and `AllowMetered` in code | `PayAsYouGo` and `AllowPayAsYouGo` |
 | `LocalSettings` in code | `CliSettings`, or `LocalModelSettings` for Foundry Local and Ollama |
 

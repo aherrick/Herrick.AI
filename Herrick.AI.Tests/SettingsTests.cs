@@ -31,7 +31,7 @@ public class SettingsTests : OfflineTest
         var attempts = await Skips(new(Settings.Load(Write("""
             {
               "gemini": { "model": "a", "api": { "key": "${KEY}", "allowPayAsYouGo": true }, "cli": {} },
-              "claude": { "model": "b", "api": { "key": "${KEY}" }, "cli": {} },
+              "claude": { "model": "b", "api": { "key": "${KEY}", "allowPayAsYouGo": false }, "cli": {} },
               "ollama": { "model": "d" },
               "openai": { "model": "c", "api": { "key": "${KEY}" }, "cli": {} }
             }
@@ -39,8 +39,9 @@ public class SettingsTests : OfflineTest
         Assert.True(attempts.Select(a => a.Id).SequenceEqual(["gemini-cli", "claude-cli", "ollama", "openai-cli",
             "gemini-api", "claude-api", "openai-api"]),
             "CLIs and local models go first and APIs last, each in file order, and omitted providers are never tried");
-        Assert.True(attempts.Count(a => a.Status == "pay-as-you-go not allowed") == 2,
-            "By default an API is skipped, unless it allows pay-as-you-go itself");
+        Assert.True(attempts.Where(a => a.Status == "pay-as-you-go not allowed").Select(a => a.Id)
+                .SequenceEqual(["claude-api"]),
+            "An API in the file may spend, though the file doesn't allow pay-as-you-go, unless it says false itself");
 
         attempts = await Skips(new(Settings.Load(Write("""
             {
@@ -69,11 +70,12 @@ public class SettingsTests : OfflineTest
         var seen = new List<Route>();
         var attempts = await Skips(new(settings) { CanUse = r => { seen.Add(r); return false; } });
         Assert.True(settings.TimeoutSeconds == 7 && !settings.AllowPayAsYouGo && settings.ReservePercent == 0 &&
-            attempts[^1] is { Id: "openai-api", Model: "shared", Effort: null, Status: "pay-as-you-go not allowed",
-                PayAsYouGo: true } &&
-            seen is [{ Id: "openai-cli", Model: "custom", Effort: "high", PayAsYouGo: false, AllowPayAsYouGo: false },
+            attempts[^1] is { Id: "openai-api", Model: "shared", Effort: null, PayAsYouGo: true } &&
+            attempts[^1].Status != "pay-as-you-go not allowed" &&
+            seen.Take(2).ToArray() is [
+                { Id: "openai-cli", Model: "custom", Effort: "high", PayAsYouGo: false, AllowPayAsYouGo: false },
                 { Id: "claude-cli", Model: "shared", Effort: "low", ReservePercent: 0 }],
-            "Shared settings, overrides, omitted connections and safe defaults");
+            "Shared settings, overrides, omitted connections and defaults: no plan overage, and the API may spend");
     }
 
     [Fact]
@@ -84,7 +86,7 @@ public class SettingsTests : OfflineTest
             {
               "reservePercent": 10,
               "openai": { "model": "gpt", "price": { "input": 2, "output": 10, "cachedInput": 0.5 },
-                "api": { "key": "${KEY}", "allowPayAsYouGo": true, "monthlyBudget": 149.80 } },
+                "api": { "key": "${KEY}", "monthlyBudget": 149.80 } },
               "claude": { "model": "opus", "api": { "key": "${KEY}" },
                 "cli": { "reservePercent": 25, "price": { "input": 1, "output": 1 } } },
               "azureFoundry": { "model": "gpt-6.1-sol", "api": { "key": "${KEY}", "endpoint": "https://x.invalid/openai/v1/" } },
@@ -100,7 +102,7 @@ public class SettingsTests : OfflineTest
                 { Id: "gemini-cli", ReservePercent: 10, Price: null },
                 { Id: "openai-api", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m, ReservePercent: 0,
                     Price: { Input: 2, Output: 10, CachedInput: 0.5m } },
-                { Id: "claude-api", AllowPayAsYouGo: false, Price: null },
+                { Id: "claude-api", AllowPayAsYouGo: true, Price: null },
                 { Id: "azureFoundry-api", Price: { Input: 2, Output: 10, CachedInput: 0.10m } }],
             "Prices per million tokens, a connection's over the provider's, known models' prices, budgets and reserves");
     }
@@ -182,7 +184,7 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"gemini":{"model":"a","effort":"high; rm","cli":{}}}""", "Reject effort that is not a plain word")]
     [InlineData("""{"openai":{"model":"a","price":{"input":1,"output":1},"api":{"key":"${KEY}","allowPayAsYouGo":true,"monthlyBudget":-1}}}""", "Reject a negative budget")]
     [InlineData("""{"openai":{"model":"a","api":{"key":"${KEY}","allowPayAsYouGo":true,"monthlyBudget":5}}}""", "Reject a budget without a price to count it")]
-    [InlineData("""{"openai":{"model":"gpt-6.1-sol","api":{"key":"${KEY}","monthlyBudget":5}}}""", "Reject a budget that pay-as-you-go doesn't allow")]
+    [InlineData("""{"openai":{"model":"gpt-6.1-sol","api":{"key":"${KEY}","allowPayAsYouGo":false,"monthlyBudget":5}}}""", "Reject a budget that pay-as-you-go doesn't allow")]
     [InlineData("""{"openai":{"model":"a","price":{"input":-1,"output":1},"cli":{}}}""", "Reject a negative price")]
     [InlineData("""{"openai":{"model":"a","cli":{"price":{"input":1}}}}""", "Reject a price without an output price")]
     [InlineData("""{"claude":{"model":"a","cli":{"reservePercent":101}}}""", "Reject a reserve over 100%")]
