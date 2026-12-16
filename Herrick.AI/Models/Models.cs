@@ -13,17 +13,42 @@ namespace Herrick.AI;
 /// <param name="CliPath">The CLI to run, when it isn't the usual one on the PATH. It may hold ${NAME}.</param>
 /// <param name="Endpoint">The API's or the model server's URL, when it isn't the usual one. It may hold ${NAME}.</param>
 /// <param name="Price">The model's price, for the costs the provider doesn't report.</param>
-/// <param name="MonthlyBudget">The most it may spend in a calendar month, in US dollars.</param>
+/// <param name="MonthlyBudget">The most it may spend in a budget month, in US dollars.</param>
 /// <param name="ReservePercent">How much of each plan window is kept for you: the CLI stops when only this much is left.</param>
+/// <param name="BudgetResetsOn">
+/// The day of the month its budget month starts, from 1 to 31: at local midnight, or on the last day of a shorter month.
+/// </param>
 public sealed record Route(string Provider, string Mode, string Model, string? Effort = null,
     bool AllowPayAsYouGo = false, string? CliPath = null, string? Endpoint = null, Price? Price = null,
-    decimal? MonthlyBudget = null, int ReservePercent = 0)
+    decimal? MonthlyBudget = null, int ReservePercent = 0, int BudgetResetsOn = 1)
 {
     /// <summary>The provider and mode, such as "claude-cli", or just the provider for a local model, such as "ollama".</summary>
     public string Id => Mode == "local" ? Provider : $"{Provider}-{Mode}";
 
     /// <summary>True for an API, where any prompt may be charged. A plan is pay-as-you-go only on paid overage.</summary>
     public bool PayAsYouGo => Mode == "api";
+
+    /// <summary>
+    /// When the budget month under way began: local midnight on <see cref="BudgetResetsOn"/>. A monthly budget counts
+    /// what was spent since then.
+    /// </summary>
+    /// <param name="clock">The clock to read, when it isn't the system's.</param>
+    public DateTimeOffset BudgetMonthStart(TimeProvider? clock = null) => BudgetMonth(clock ?? TimeProvider.System).Start;
+
+    // The budget month under way, from local midnight on its day to the same time on next month's.
+    internal (DateTimeOffset Start, DateTimeOffset End) BudgetMonth(TimeProvider clock)
+    {
+        var zone = clock.LocalTimeZone;
+        var now = clock.GetLocalNow().DateTime;
+        var start = ResetIn(now.Year, now.Month);
+        if (start > now) start = ResetIn(now.AddMonths(-1).Year, now.AddMonths(-1).Month);
+        var end = ResetIn(start.AddMonths(1).Year, start.AddMonths(1).Month);
+        return (new(start, zone.GetUtcOffset(start)), new(end, zone.GetUtcOffset(end)));
+    }
+
+    // A month too short for the day starts its budget month on its last day.
+    DateTime ResetIn(int year, int month) =>
+        new(year, month, Math.Clamp(BudgetResetsOn, 1, DateTime.DaysInMonth(year, month)));
 
     /// <summary>The API key, or the ${NAME} that holds it. Never shown or logged.</summary>
     internal string? Key { get; init; }
@@ -120,9 +145,13 @@ public sealed record Limit(string Name, double Remaining, LimitUnit Unit, DateTi
 /// <param name="RetryAt">When a cooldown or an exhausted allowance ends.</param>
 /// <param name="Limits">The allowances last reported. Empty when the connection has reported none.</param>
 /// <param name="CheckedAt">When those allowances were reported.</param>
-/// <param name="SpentThisMonth">What a connection with a monthly budget has spent this month, when that is tracked.</param>
+/// <param name="SpentThisMonth">
+/// What a connection with a monthly budget has spent since its budget month began, when that is tracked.
+/// </param>
+/// <param name="BudgetResetsAt">When a connection's monthly budget starts over, if it has one.</param>
 public sealed record Availability(Route Route, string Status, DateTimeOffset? RetryAt,
-    IReadOnlyList<Limit> Limits, DateTimeOffset? CheckedAt, decimal? SpentThisMonth = null)
+    IReadOnlyList<Limit> Limits, DateTimeOffset? CheckedAt, decimal? SpentThisMonth = null,
+    DateTimeOffset? BudgetResetsAt = null)
 {
     /// <summary>True when the connection would be tried now.</summary>
     public bool IsAvailable => Status == "available";

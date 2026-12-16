@@ -119,20 +119,23 @@ public class DesktopClientTests : OfflineTest
                     payAsYouGo = false, allowPayAsYouGo = false, reservePercent = 25, price = (Price?)null,
                     status = "reserve reached", retryAt = (DateTimeOffset?)Reset, checkedAt = (DateTimeOffset?)Reset,
                     limits = new[] { new Limit("5-hour", 20, LimitUnit.Percent, Reset) }, monthlyBudget = (decimal?)null,
-                    spentThisMonth = 0m },
+                    spentThisMonth = 0m, budgetResetsOn = (int?)null, budgetResetsAt = (DateTimeOffset?)null },
                 new { id = "azureFoundry-api", provider = "azureFoundry", mode = "api", model = "gpt-6.1-sol", effort = (string?)null,
                     payAsYouGo = true, allowPayAsYouGo = true, reservePercent = 0, price = (Price?)new Price(2, 10, 0.1m),
                     status = "available", retryAt = (DateTimeOffset?)null, checkedAt = (DateTimeOffset?)null,
-                    limits = Array.Empty<Limit>(), monthlyBudget = (decimal?)149.80m, spentThisMonth = 12.5m }
+                    limits = Array.Empty<Limit>(), monthlyBudget = (decimal?)149.80m, spentThisMonth = 12.5m,
+                    budgetResetsOn = (int?)14, budgetResetsAt = (DateTimeOffset?)Reset }
             });
         }));
         var connections = await new HerrickDesktop("my-app", http: http).GetAvailabilityAsync(refresh: true);
         Assert.True(asked.SequenceEqual(["GET /api/connections?refresh=true"]) && connections is
             [{ Route: { Id: "claude-cli", ReservePercent: 25, Effort: "medium" }, Status: "reserve reached",
                 IsAvailable: false, SpentThisMonth: null, Limits: [{ Remaining: 20 }] },
-             { Route: { Id: "azureFoundry-api", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m, Price.Input: 2 },
-                IsAvailable: true, SpentThisMonth: 12.5m }] && connections[0].RetryAt == Reset,
-            "A refresh is asked for, and each connection comes back with its allowances and budget");
+             { Route: { Id: "azureFoundry-api", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m,
+                BudgetResetsOn: 14, Price.Input: 2 }, IsAvailable: true, SpentThisMonth: 12.5m }] &&
+            connections[0].RetryAt == Reset && connections[0] is { BudgetResetsAt: null, Route.BudgetResetsOn: 1 } &&
+            connections[1].BudgetResetsAt == Reset,
+            "A refresh is asked for, and each connection comes back with its allowances and budget, and when it starts over");
     }
 
     [Fact]

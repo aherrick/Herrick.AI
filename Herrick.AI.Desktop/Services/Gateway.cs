@@ -33,7 +33,7 @@ sealed class Gateway : IDisposable
         Client = new HerrickAI(Settings.Parse(read))
         {
             OnAttempt = attempt => db.SaveAttempt(attempt, App.Value),
-            SpentThisMonth = route => db.SpentThisMonth(route.Id)
+            SpentThisMonth = db.SpentThisMonth
         };
         // An editor saves in a few steps, so the file is read once it has been quiet for half a second.
         quiet = new System.Threading.Timer(_ => Apply());

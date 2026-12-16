@@ -49,7 +49,8 @@ public abstract class OfflineTest : IDisposable
     {
         public DateTimeOffset Time = DateTimeOffset.UtcNow;
         public TimeZoneInfo Zone = TimeZoneInfo.Local;
-        public override DateTimeOffset GetUtcNow() => Time;
+        // A time zone's own clock is turned back into UTC, as the system's is.
+        public override DateTimeOffset GetUtcNow() => Time.ToUniversalTime();
         public override TimeZoneInfo LocalTimeZone => Zone;
     }
 

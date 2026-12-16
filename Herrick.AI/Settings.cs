@@ -162,6 +162,10 @@ public sealed class Settings
         if (route.Workspace != null && route.Provider != "claude")
             throw new ArgumentException($"{id} has a workspace, which only Claude's api takes.");
         if (route.ReservePercent is < 0 or > 100) throw new ArgumentException($"Set {id}'s reservePercent from 0 to 100.");
+        if (route.BudgetResetsOn is < 1 or > 31)
+            throw new ArgumentException($"Set {id}'s budgetResetsOn to a day of the month, from 1 to 31.");
+        if (route.BudgetResetsOn != 1 && route.MonthlyBudget == null)
+            throw new ArgumentException($"{id} has a budgetResetsOn, which is the day its monthlyBudget starts over. Give it a monthlyBudget too.");
         if (route.MonthlyBudget != null && !route.AllowPayAsYouGo)
             throw new ArgumentException(
                 $"{id} has a monthlyBudget, which limits pay-as-you-go spending. Give it \"allowPayAsYouGo\": true too.");
@@ -215,12 +219,12 @@ public sealed record ProviderSettings(string Model, string? Effort = null, CliSe
             routes.Add(new(name, "cli", cli.Model ?? Model, cli.Effort ?? Effort,
                 cli.AllowPayAsYouGo ?? settings.AllowPayAsYouGo, CliPath: cli.CliPath,
                 Price: cli.Price ?? Price ?? Prices.Of(cli.Model ?? Model), MonthlyBudget: cli.MonthlyBudget,
-                ReservePercent: cli.ReservePercent ?? settings.ReservePercent));
+                ReservePercent: cli.ReservePercent ?? settings.ReservePercent, BudgetResetsOn: cli.BudgetResetsOn ?? 1));
         if (Api is { } api)
             routes.Add(new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
                 api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
-                Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget)
-                { Key = api.Key, Workspace = api.Workspace });
+                Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget,
+                BudgetResetsOn: api.BudgetResetsOn ?? 1) { Key = api.Key, Workspace = api.Workspace });
         return routes.Select(Settings.Valid).ToArray();
     }
 }
@@ -231,10 +235,15 @@ public sealed record ProviderSettings(string Model, string? Effort = null, CliSe
 /// <param name="Effort">This CLI's own reasoning level.</param>
 /// <param name="ReservePercent">How much of each plan window to keep for yourself, from 0 to 100 percent.</param>
 /// <param name="AllowPayAsYouGo">Keep going on the plan's paid overage, once its allowance runs out.</param>
-/// <param name="MonthlyBudget">The most the paid overage may cost in a calendar month, in US dollars.</param>
+/// <param name="MonthlyBudget">The most the paid overage may cost in a budget month, in US dollars.</param>
 /// <param name="Price">This CLI's own price.</param>
+/// <param name="BudgetResetsOn">
+/// The day of the month its budget month starts, from 1 to 31, at local midnight: the 1st unless set. A shorter month
+/// starts it on its last day.
+/// </param>
 public sealed record CliSettings(string? CliPath = null, string? Model = null, string? Effort = null,
-    int? ReservePercent = null, bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null);
+    int? ReservePercent = null, bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null,
+    int? BudgetResetsOn = null);
 
 /// <summary>
 /// A cloud API, which may charge for any prompt. Writing it in the file lets it spend, after every plan and local
@@ -246,7 +255,7 @@ public sealed record CliSettings(string? CliPath = null, string? Model = null, s
 /// <param name="Effort">This API's own reasoning level.</param>
 /// <param name="AllowPayAsYouGo">On unless set to false, which keeps this API in the file without using it.</param>
 /// <param name="MonthlyBudget">
-/// The most it may spend in a calendar month, in US dollars. It needs a price unless Herrick.AI knows the model's.
+/// The most it may spend in a budget month, in US dollars. It needs a price unless Herrick.AI knows the model's.
 /// The client must be told what was spent: Herrick.AI.Desktop does that.
 /// </param>
 /// <param name="Price">This API's own price.</param>
@@ -254,8 +263,13 @@ public sealed record CliSettings(string? CliPath = null, string? Model = null, s
 /// Claude's API only: the workspace to use, such as "wrkspc_01...", for a key that isn't scoped to one. It may hold
 /// ${NAME}.
 /// </param>
+/// <param name="BudgetResetsOn">
+/// The day of the month its budget month starts, from 1 to 31, at local midnight, such as the day a monthly credit
+/// arrives. The 1st unless set. A shorter month starts it on its last day.
+/// </param>
 public sealed record ApiSettings(string Key, string? Endpoint = null, string? Model = null, string? Effort = null,
-    bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null, string? Workspace = null);
+    bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null, string? Workspace = null,
+    int? BudgetResetsOn = null);
 
 /// <summary>A model served on this machine, by Ollama or Foundry Local. Prompts stay here, and cost nothing.</summary>
 /// <param name="Model">The model to ask for, such as "qwen3-vl:8b". It must be installed.</param>

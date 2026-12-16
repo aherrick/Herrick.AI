@@ -71,7 +71,11 @@ static class DashboardEndpoints
     {
         id = c.Route.Id, c.Route.Provider, c.Route.Mode, c.Route.Model, c.Route.Effort, c.Route.PayAsYouGo,
         c.Route.AllowPayAsYouGo, c.Route.ReservePercent, c.Route.Price, c.Status, c.RetryAt, c.CheckedAt, c.Limits,
-        c.Route.MonthlyBudget, spentThisMonth = db.SpentThisMonth(c.Route.Id)
+        c.Route.MonthlyBudget, spentThisMonth = db.SpentThisMonth(c.Route),
+        // A budget month runs from local midnight on its budgetResetsOn day to the same time a month later.
+        budgetResetsOn = c.Route.MonthlyBudget == null ? (int?)null : c.Route.BudgetResetsOn,
+        budgetMonthStart = c.Route.MonthlyBudget == null ? (DateTimeOffset?)null : c.Route.BudgetMonthStart(),
+        c.BudgetResetsAt
     };
 
     static string Page()

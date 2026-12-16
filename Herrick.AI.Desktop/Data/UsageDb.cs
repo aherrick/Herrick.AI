@@ -142,16 +142,16 @@ sealed class UsageDb
             Long(row, 4), Double(row, 5), Double(row, 6)), ("$since", Time(since)));
 
     /// <summary>
-    /// What a connection has spent this calendar month, from the costs recorded here. If the records can't be read, the
-    /// answer is too much to spend, so a connection with a budget waits.
+    /// What a connection has spent since its budget month began, on its budgetResetsOn day, from the costs recorded
+    /// here. If the records can't be read, the answer is too much to spend, so a connection with a budget waits.
     /// </summary>
-    public decimal SpentThisMonth(string connection)
+    public decimal SpentThisMonth(Route route)
     {
         try
         {
             return (decimal)Query("""
                 SELECT IFNULL(SUM(cost_usd), 0) FROM attempts WHERE connection = $connection AND at >= $since
-                """, row => row.GetDouble(0), ("$connection", connection), ("$since", Time(MonthStart)))[0];
+                """, row => row.GetDouble(0), ("$connection", route.Id), ("$since", Time(route.BudgetMonthStart())))[0];
         }
         catch (SqliteException e)
         {
@@ -159,9 +159,6 @@ sealed class UsageDb
             return decimal.MaxValue;
         }
     }
-
-    // Budgets follow the local calendar month.
-    static DateTimeOffset MonthStart => new(new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1));
 
     /// <summary>Answers per connection in each local hour or day.</summary>
     public IReadOnlyList<Point> Answers(DateTimeOffset since, bool hourly) => Query("""

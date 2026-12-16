@@ -58,7 +58,8 @@
   //   "api": {
   //     "key": "${HERRICK_AI_FOUNDRY_KEY}",
   //     "endpoint": "${HERRICK_AI_FOUNDRY_V1}",
-  //     "monthlyBudget": null   // the most it may spend a month, in dollars, such as 25
+  //     "monthlyBudget": null,   // the most it may spend a month, in dollars, such as 25
+  //     "budgetResetsOn": null   // the day of the month the budget starts over, such as 14. null: the 1st
   //   }
   // }
 }

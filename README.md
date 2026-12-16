@@ -91,39 +91,132 @@ Foundry Local and Ollama run models on this computer. Name the model to use, as 
 
 Claude Code answers first. When its plan is down to 25%, or it fails, Azure Foundry answers, up to $150 a month.
 
-| Setting | What it does |
-| --- | --- |
-| `cli` / `api` | How to reach Gemini, Grok, OpenAI, Claude, Copilot or Azure Foundry: its CLI, its API, or both |
-| `foundryLocal` / `ollama` | A model on this computer: its `model`, and an `endpoint` or `cliPath` if it isn't the usual one |
-| Add or remove an entry | What is in the file is tried. What isn't is never tried. There is no `enabled` setting. |
-| Position in JSON | Every `cli` and local model top to bottom, then every `api` top to bottom. No priority numbers. |
-| `model` / `effort` | On a provider, and inside its `cli` or `api` to use another. Omit `effort` for the provider's default. |
-| `allowPayAsYouGo` | Off by default. Lets a plan run into its paid overage. Set it at the top for every `cli`, or in one `cli`. An `api` doesn't need it: being in the file lets it spend. Give an `api` `"allowPayAsYouGo": false` to keep it in the file without using it. |
-| `reservePercent` | How much of a plan to keep for yourself, from 0 to 100. At the top for every CLI, or in one `cli`. |
-| `monthlyBudget` | The most one `cli` or `api` may spend in a calendar month, in dollars. Needs a price, and on a `cli`, `allowPayAsYouGo`. |
-| `price` | Dollars per million tokens, `input`, `output` and optionally `cachedInput`, on a provider or in its `cli` or `api`. Fills in a cost an answer didn't report. |
-| `key` | An API's key. `"${MY_API_KEY}"` reads it from that environment variable. |
-| `workspace` | Claude's `api` only: the workspace to use, such as `"wrkspc_01..."`, for a key that isn't scoped to one. Claude refuses such a key without it. |
-| `cliPath` / `endpoint` | A CLI or server that isn't the usual one. Leave them out, or `null`, for the defaults. Azure Foundry needs its `endpoint`. |
-| `fetchQuota` | On by default. Reads free allowance checks before sending. |
-| `logToFile` / `logDirectory` | Write diagnostics to a daily text file, by default in `%LOCALAPPDATA%\Herrick.AI\logs` |
-| `timeoutSeconds` / `cooldownSeconds` | Attempt timeout, and the wait after a failure that reported no reset |
+`ai.json` has three levels. Settings at the top of the file apply to every connection. Each provider, such as `claude`, has an entry with its `model`, and a `cli`, an `api` or both. A `cli` or `api` can set its own `model`, `effort` and `price` in place of its provider's, and a `cli` its own `allowPayAsYouGo` and `reservePercent` in place of the top's. A setting Herrick.AI doesn't know, such as a misspelled one, stops the file from loading, and the error names it. `ai.json` may have `//` comments and trailing commas.
 
-`${NAME}` works in `key`, `endpoint`, `workspace`, `cliPath` and `logDirectory`. It is read each time it is used, from the app's environment, then on Windows from your user variables, so a key set with `setx` works without restarting anything. You can write a key itself instead, but then keep the file private. `ai.json` may have `//` comments and trailing commas.
+### Order
 
-What you already pay for always comes first. APIs, and a plan's paid overage, are tried only after every plan and local model has had its turn, however high they are in the file. Every `api` in the file may spend: writing it there is the permission, so leave out an API you don't want to pay for. A plan that bills overage once it runs out, such as Grok pay-as-you-go, Codex credits or Copilot's paid premium requests, counts as pay-as-you-go from that point: without `allowPayAsYouGo`, the SDK moves on instead. Check your account's billing and overage settings too.
+What is in the file is tried. What isn't is never tried: there is no `enabled` setting, and no priority numbers. Every `cli` and local model goes first, top to bottom, then every `api`, top to bottom, however high it is in the file. Move an entry up or down to change the order. Remove a provider to stop using it, or just its `cli` or `api` to stop that connection. The SDK stops at the first valid response.
 
-A free-tier API key works like any other `api`. Herrick.AI can't tell it from a paid key, so its answers are counted at the model's list price where one is known.
+What you already pay for always comes first. Every `api` in the file may spend: writing it there is the permission, so leave out an API you don't want to pay for. A plan that bills overage once it runs out, such as Grok pay-as-you-go, Codex credits or Copilot's paid premium requests, counts as pay-as-you-go from that point: without `allowPayAsYouGo`, the SDK moves on instead. Check your account's billing and overage settings too.
+
+### Top of the file
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `allowPayAsYouGo` | `false` | Lets every plan run into its paid overage once its allowance is used up. A `cli`'s own `allowPayAsYouGo` replaces it. An `api` doesn't need it. |
+| `reservePercent` | `0` | How much of each plan window to keep for yourself, from 0 to 100. A `cli`'s own `reservePercent` replaces it. |
+| `fetchQuota` | `true` | Checks, before sending, the allowances that can be read for free: Codex, Copilot, Gemini CLI and Grok CLI. |
+| `timeoutSeconds` | `300` | How long one connection gets to answer before the next is tried, from 1 to 86400. |
+| `cooldownSeconds` | `300` | How long a connection waits after a failure that didn't say when to try again, from 1 to 31536000. |
+| `logToFile` | `false` | Writes a daily diagnostic log: connections tried, statuses, tokens and allowances. Never prompts, answers or keys. |
+| `logDirectory` | `%LOCALAPPDATA%\Herrick.AI\logs` | Where the log goes. |
+
+### Provider entries
+
+| Entry | Its `cli` | Its `api` |
+| --- | --- | --- |
+| `gemini` | The Antigravity CLI, `agy` | The Gemini API |
+| `grok` | The Grok CLI, `grok` | The xAI API |
+| `openai` | Codex, `codex` | The OpenAI API |
+| `claude` | Claude Code, `claude` | The Claude API |
+| `copilot` | The Copilot CLI, `copilot` | None |
+| `azureFoundry` | None | A deployment's OpenAI-compatible API |
+
+`foundryLocal` and `ollama` are [local models](https://github.com/aherrick/Herrick.AI#local-models), with settings of their own. Each provider entry takes:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `model` | Required | The model its `cli` and `api` ask for, unless they name their own. For Azure Foundry, your deployment's name. |
+| `effort` | The provider's default | A reasoning level, passed on as written, such as `low`, `medium` or `high`: each provider takes its own. One word, of lowercase letters, digits, `-` and `_`. |
+| `price` | The model's built-in price | What the model costs, for the costs the provider doesn't report. See [Prices](https://github.com/aherrick/Herrick.AI#prices). |
+| `cli` | None | The provider's CLI, signed in to your plan. `"cli": {}` uses every default. |
+| `api` | None | The provider's API, with your key. |
+
+It needs a `cli`, an `api` or both.
+
+### `cli`
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `cliPath` | The usual CLI on the PATH | The CLI to run, when it isn't the usual one. If Codex or Claude Code isn't on the PATH, the copy in its VS Code extension is used. |
+| `model`, `effort`, `price` | The provider's | This CLI's own. |
+| `reservePercent` | The top's, or `0` | How much of each plan window to keep for yourself, from 0 to 100. |
+| `allowPayAsYouGo` | The top's, or `false` | Lets this plan run into its paid overage once its allowance is used up. |
+| `monthlyBudget` | None | The most this plan's paid overage may cost in a budget month, in US dollars. Needs `allowPayAsYouGo`. See [Monthly budgets](https://github.com/aherrick/Herrick.AI#monthly-budgets). |
+| `budgetResetsOn` | `1` | The day of the month its budget starts over, from 1 to 31. Needs a `monthlyBudget`. |
 
 `reservePercent` keeps part of a plan for your own use, as for chatting with Claude yourself. With `"reservePercent": 25`, a plan window with 25% or less left is skipped as `reserve reached` until that window resets, and the plan's paid overage is never used. It reads the percentages that Codex, Claude Code, Copilot, Gemini and Grok report.
 
-A monthly budget caps what one connection spends, as when a monthly credit pays for it. It needs a price, because most APIs don't say what an answer cost. Herrick.AI knows the list prices of `gpt-6.1-sol`, `gpt-5.6-luna`, `claude-opus-5-5` and `gemini-3.5-flash-lite`, as of December 2026. Give a `price` for any other model, or to replace one of those. The client must also know what was spent this month: set `ai.SpentThisMonth`, or send prompts through [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app), which records every answer's cost. Without either, a connection with a budget is skipped as `budget not tracked`. Once its spending reaches the budget, it is skipped as `monthly budget reached` until local midnight on the first of next month.
+### `api`
 
-For Azure Foundry, `endpoint` is an HTTPS URL ending in `/openai/v1/`, and `model` is your deployment name.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `key` | Required | The API key. `"${MY_API_KEY}"` reads it from that environment variable, which keeps it out of the file. An empty key, as when its variable isn't set, skips the API as `key unavailable`. |
+| `endpoint` | The provider's own | Azure Foundry's URL, which it needs: an HTTPS URL ending in `/openai/v1/`. The other APIs always use their own. |
+| `workspace` | None | Claude only: the workspace to use, such as `"wrkspc_01..."`, for a key that isn't scoped to one. Claude refuses such a key without it. |
+| `model`, `effort`, `price` | The provider's | This API's own. |
+| `allowPayAsYouGo` | `true` | `false` keeps the API in the file without using it, skipped as `pay-as-you-go not allowed`. |
+| `monthlyBudget` | None | The most it may spend in a budget month, in US dollars. See [Monthly budgets](https://github.com/aherrick/Herrick.AI#monthly-budgets). |
+| `budgetResetsOn` | `1` | The day of the month its budget starts over, from 1 to 31. Needs a `monthlyBudget`. |
+
+A free-tier API key works like any other `api`. Herrick.AI can't tell it from a paid key, so its answers are counted at the model's list price where one is known.
 
 Each AI answers at its own length: Herrick.AI sets no limit. Claude's API takes no prompt without one, so it asks for as much as the model can write, which it reads once from Claude's Models API.
 
-The supplied [ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json) lists every provider and every setting, with `null` where the default applies, and comments on what each does. Out of the box nothing spends money: the paid APIs are commented out and the free-tier Gemini API waits for its key, so only the CLIs and local models run. Add, remove or move entries to choose your chain. Remove a provider to stop using it, or just its `cli` or `api` to stop that connection. The SDK stops at the first valid response.
+### Local models
+
+`foundryLocal` and `ollama` run a model on this computer, so prompts stay on it and cost nothing.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `model` | Required | The model to use, such as `"qwen3-vl:8b"`. Load it first, as in the table under [Providers](https://github.com/aherrick/Herrick.AI#providers). |
+| `endpoint` | Ollama's `http://localhost:11434`, or the one Foundry Local's CLI reports | The server's URL, when it isn't the usual one. It must be on this computer. |
+| `cliPath` | `foundry` on the PATH | Foundry Local only: its CLI, which finds the server when there's no `endpoint`. |
+
+### Prices
+
+A `price` is in US dollars per million tokens:
+
+```json
+"price": { "input": 2, "output": 10, "cachedInput": 0.1 }
+```
+
+| Field | Default | What it is |
+| --- | --- | --- |
+| `input` | Required | Per million tokens read |
+| `output` | Required | Per million tokens written, thinking included |
+| `cachedInput` | The `input` price | Per million tokens read from the provider's cache |
+
+A price works out the cost of an answer whose provider didn't report one: what an `api` or a plan's overage was charged, or what a plan's answer would have cost at API prices. Herrick.AI knows the list prices of `gpt-6.1-sol`, `gpt-5.6-luna`, `claude-opus-5-5` and `gemini-3.5-flash-lite`, as of December 2026. Give a `price` for any other model, or to replace one of those. A `cli`'s or `api`'s own price replaces its provider's.
+
+### Monthly budgets
+
+A monthly budget caps what one connection spends, as when a monthly credit pays for it:
+
+```jsonc
+"claude": {
+  "model": "claude-opus-5-5",
+  "api": {
+    "key": "${MY_CLAUDE_KEY}",
+    "monthlyBudget": 195,    // a little under a $200 monthly credit
+    "budgetResetsOn": 14     // the day the credit arrives
+  }
+}
+```
+
+A budget month starts at local midnight on `budgetResetsOn`, the 1st unless set, and runs until the same day next month. A day the month doesn't have, such as the 31st in April, means its last day. Once a connection's spending reaches its budget, it is skipped as `monthly budget reached` until the next budget month starts.
+
+Herrick.AI counts what each answer cost, so a budget needs a price for its model, built in or written in the file. Otherwise the file doesn't load. It counts only what goes through Herrick.AI: anything else that uses the same key or credit, such as the provider's console or another computer, isn't counted, so set the budget a little under what you have.
+
+The client keeps no records, so it must be told what each connection has spent. Send prompts through [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app), which records every answer's cost, or set `ai.SpentThisMonth` to return what a connection has spent since `route.BudgetMonthStart()`. Without either, a connection with a budget is skipped as `budget not tracked`.
+
+On a `cli`, a budget limits the plan's paid overage, and needs `"allowPayAsYouGo": true`, on the `cli` or at the top. A batch's cost is known only once it's done, so an `api` with a budget doesn't take [native batches](https://github.com/aherrick/Herrick.AI#batches).
+
+### Variables and the supplied file
+
+`${NAME}` works in `key`, `endpoint`, `workspace`, `cliPath` and `logDirectory`. It is read each time it is used, from the app's environment, then on Windows from your user variables, so a key set with `setx` works without restarting anything. You can write a key itself instead, but then keep the file private.
+
+The supplied [ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json) lists every provider and every setting, with `null` where the default applies, and comments on what each does. Out of the box nothing spends money: the paid APIs are commented out and the free-tier Gemini API waits for its key, so only the CLIs and local models run.
 
 ## Allowances, cache and logs
 
@@ -142,7 +235,7 @@ foreach (var connection in await ai.GetAvailabilityAsync())
     Console.WriteLine($"{connection.Route.Id}: {connection.Status}"); // "available", "allowance exhausted", ...
 ```
 
-Each entry also has its `Limits` (name, remaining, unit and reset time), `RetryAt` and `CheckedAt`. Pass `refresh: true` to run the free checks now. A dashboard can call it on a timer.
+Each entry also has its `Limits` (name, remaining, unit and reset time), `RetryAt` and `CheckedAt`, and with a monthly budget, `SpentThisMonth`, what it spent since its budget month began, and `BudgetResetsAt`, when the budget starts over. Pass `refresh: true` to run the free checks now. A dashboard can call it on a timer.
 
 A limit's name is the same whichever provider reports it. A plan's window is named by its length, `5-hour`, `7-day` or `1-month`, with the models it covers after it when it covers only some, as in `7-day opus`. Prepaid credits are `credits`, and an API's rate limits are `requests`, `tokens`, `input tokens` and `output tokens`. Grok doesn't say how long its window is, so its window is `plan`.
 
@@ -153,7 +246,7 @@ A limit's name is the same whichever provider reports it. A plan's window is nam
 | A failure, such as `HTTP 429` | It failed, and waits for the reset it reported, or `cooldownSeconds` |
 | `pay-as-you-go not allowed` | It's an `api` with `"allowPayAsYouGo": false` |
 | `key unavailable` | Its `key` is empty, as when its variable isn't set |
-| `budget not tracked` / `monthly budget reached` | See the monthly budget above |
+| `budget not tracked` / `monthly budget reached` | See [Monthly budgets](https://github.com/aherrick/Herrick.AI#monthly-budgets) |
 
 When nothing can take a prompt, `QueryAsync` throws `UnavailableException`, with every attempt and the earliest `RetryAt`. Set `ai.WaitForAvailability = true` to wait instead: the prompt is sent once a connection reopens, looking again at least hourly. It still throws when a connection was tried and failed, or when none will reopen by itself, such as one without a key. Cancel to stop waiting.
 
@@ -281,7 +374,7 @@ Or run it from the source, which doesn't update itself:
 dotnet run --project Herrick.AI.Desktop
 ```
 
-Click the tray icon to open the dashboard at `http://localhost:7341`. It shows the status, plan windows and monthly budget of each connection in the Desktop's own `ai.json`, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved, with a chart for each window, such as 5-hour and 7-day. Its footer shows the version running and links to this page. Hover over the icon to see the version, and which of those connections can answer now and why the others can't. Right-click the icon for the version, which opens this page, or to edit settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
+Click the tray icon to open the dashboard at `http://localhost:7341`. It shows the status, plan windows and monthly budget of each connection in the Desktop's own `ai.json`, with what the budget has spent since it started over and when it starts over next, then prompts, tokens and costs for the last 24 hours, 7 or 30 days, by app and by connection, answers per connection, and how each plan's allowance moved, with a chart for each window, such as 5-hour and 7-day. Its footer shows the version running and links to this page. Hover over the icon to see the version, and which of those connections can answer now and why the others can't. Right-click the icon for the version, which opens this page, or to edit settings, open the data folder, check for updates, or turn on **Start with Windows**, which starts the app when you sign in. It is set for your user only and needs no administrator. If you move or rebuild the app somewhere else, turn it off and on again.
 
 From a .NET app, send prompts through the Desktop with `HerrickDesktop`, which is in the same package:
 
@@ -313,7 +406,7 @@ Name your app in an `X-Herrick-App` header, such as `X-Herrick-App: my-app`, and
 | `502` | The connections that tried it failed. |
 | `400` | The request isn't one the endpoint supports, such as a tool call, or the app's `ai.json` isn't valid. |
 
-A `503` or `502` lists the attempts in its `herrick` object too. A streamed request gets them the same way, because the stream starts only when the first piece arrives. To see what is left before sending anything, `GET http://localhost:7341/api/connections` lists every connection in the order tried, with its status, allowances, monthly budget and what it spent this month: the app's own, with an `X-Herrick-Settings` header. Add `?refresh=true` to check the free allowances first.
+A `503` or `502` lists the attempts in its `herrick` object too. A streamed request gets them the same way, because the stream starts only when the first piece arrives. To see what is left before sending anything, `GET http://localhost:7341/api/connections` lists every connection in the order tried, with its status and allowances, and any monthly budget: what it spent since its budget month began (`budgetMonthStart`), and when it starts over (`budgetResetsAt`). Send an `X-Herrick-Settings` header to see the app's own. Add `?refresh=true` to check the free allowances first.
 
 The app counts what each answer cost, so a `monthlyBudget` needs nothing more. It counts only what this app sends: when two computers use the same key, give each its own share of the budget.
 

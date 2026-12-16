@@ -154,10 +154,12 @@ public sealed class HerrickDesktop
                     "Herrick.AI.Desktop refused the request.");
             response.EnsureSuccessStatusCode();
             var connections = await response.Content.ReadFromJsonAsync<Reading[]>(Json, ct) ?? [];
+            // An older Desktop doesn't say which day a budget starts over, which was always the 1st.
             return connections.Select(c => new Availability(
                 new Route(c.Provider, c.Mode, c.Model, c.Effort, c.AllowPayAsYouGo, Price: c.Price,
-                    MonthlyBudget: c.MonthlyBudget, ReservePercent: c.ReservePercent),
-                c.Status, c.RetryAt, c.Limits ?? [], c.CheckedAt, c.MonthlyBudget == null ? null : c.SpentThisMonth)).ToArray();
+                    MonthlyBudget: c.MonthlyBudget, ReservePercent: c.ReservePercent, BudgetResetsOn: c.BudgetResetsOn ?? 1),
+                c.Status, c.RetryAt, c.Limits ?? [], c.CheckedAt, c.MonthlyBudget == null ? null : c.SpentThisMonth,
+                c.MonthlyBudget == null ? null : c.BudgetResetsAt)).ToArray();
         }
     }
 
@@ -171,7 +173,8 @@ public sealed class HerrickDesktop
     // One connection as /api/connections reports it.
     sealed record Reading(string Provider, string Mode, string Model, string? Effort, bool AllowPayAsYouGo,
         int ReservePercent, Price? Price, decimal? MonthlyBudget, string Status, DateTimeOffset? RetryAt,
-        DateTimeOffset? CheckedAt, IReadOnlyList<Limit>? Limits, decimal? SpentThisMonth);
+        DateTimeOffset? CheckedAt, IReadOnlyList<Limit>? Limits, decimal? SpentThisMonth, int? BudgetResetsOn,
+        DateTimeOffset? BudgetResetsAt);
 
     // With a stream, the Desktop sends the answer as it is written, and its text goes to the stream.
     async Task<Result> SendAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)

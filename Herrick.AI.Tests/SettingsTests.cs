@@ -86,7 +86,7 @@ public class SettingsTests : OfflineTest
             {
               "reservePercent": 10,
               "openai": { "model": "gpt", "price": { "input": 2, "output": 10, "cachedInput": 0.5 },
-                "api": { "key": "${KEY}", "monthlyBudget": 149.80 } },
+                "api": { "key": "${KEY}", "monthlyBudget": 149.80, "budgetResetsOn": 14 } },
               "claude": { "model": "opus", "api": { "key": "${KEY}" },
                 "cli": { "reservePercent": 25, "price": { "input": 1, "output": 1 } } },
               "azureFoundry": { "model": "gpt-6.1-sol", "api": { "key": "${KEY}", "endpoint": "https://x.invalid/openai/v1/" } },
@@ -97,11 +97,12 @@ public class SettingsTests : OfflineTest
         // Availability lists every connection without sending anything.
         var routes = (await new HerrickAI(settings).GetAvailabilityAsync()).Select(a => a.Route).ToArray();
         Assert.True(routes is [
-                { Id: "claude-cli", ReservePercent: 25, MonthlyBudget: null, Price: { Input: 1, Output: 1, CachedInput: null } },
+                { Id: "claude-cli", ReservePercent: 25, MonthlyBudget: null, BudgetResetsOn: 1,
+                    Price: { Input: 1, Output: 1, CachedInput: null } },
                 { Id: "ollama", Mode: "local", PayAsYouGo: false, ReservePercent: 0, Price: null },
                 { Id: "gemini-cli", ReservePercent: 10, Price: null },
-                { Id: "openai-api", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m, ReservePercent: 0,
-                    Price: { Input: 2, Output: 10, CachedInput: 0.5m } },
+                { Id: "openai-api", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m, BudgetResetsOn: 14,
+                    ReservePercent: 0, Price: { Input: 2, Output: 10, CachedInput: 0.5m } },
                 { Id: "claude-api", AllowPayAsYouGo: true, Price: null },
                 { Id: "azureFoundry-api", Price: { Input: 2, Output: 10, CachedInput: 0.10m } }],
             "Prices per million tokens, a connection's over the provider's, known models' prices, budgets and reserves");
@@ -189,6 +190,10 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"openai":{"model":"a","price":{"input":1,"output":1},"api":{"key":"${KEY}","allowPayAsYouGo":true,"monthlyBudget":-1}}}""", "Reject a negative budget")]
     [InlineData("""{"openai":{"model":"a","api":{"key":"${KEY}","allowPayAsYouGo":true,"monthlyBudget":5}}}""", "Reject a budget without a price to count it")]
     [InlineData("""{"openai":{"model":"gpt-6.1-sol","api":{"key":"${KEY}","allowPayAsYouGo":false,"monthlyBudget":5}}}""", "Reject a budget that pay-as-you-go doesn't allow")]
+    [InlineData("""{"openai":{"model":"gpt-6.1-sol","api":{"key":"${KEY}","monthlyBudget":5,"budgetResetsOn":0}}}""", "Reject a reset day before the 1st")]
+    [InlineData("""{"openai":{"model":"gpt-6.1-sol","api":{"key":"${KEY}","monthlyBudget":5,"budgetResetsOn":32}}}""", "Reject a reset day after the 31st")]
+    [InlineData("""{"openai":{"model":"gpt-6.1-sol","api":{"key":"${KEY}","budgetResetsOn":14}}}""", "Reject a reset day without a budget")]
+    [InlineData("""{"openai":{"model":"gpt-6.1-sol","budgetResetsOn":14,"api":{"key":"${KEY}","monthlyBudget":5}}}""", "Reject a reset day on the provider, where a budget can't be")]
     [InlineData("""{"openai":{"model":"a","price":{"input":-1,"output":1},"cli":{}}}""", "Reject a negative price")]
     [InlineData("""{"openai":{"model":"a","cli":{"price":{"input":1}}}}""", "Reject a price without an output price")]
     [InlineData("""{"claude":{"model":"a","cli":{"reservePercent":101}}}""", "Reject a reserve over 100%")]

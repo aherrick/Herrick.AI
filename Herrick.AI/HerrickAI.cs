@@ -69,8 +69,9 @@ public sealed partial class HerrickAI
     /// <summary>Your own check before each attempt. Return false to skip that route.</summary>
     public Func<Route, bool>? CanUse { get; set; }
     /// <summary>
-    /// What a connection has spent this calendar month, in US dollars, for its monthlyBudget. Herrick.AI keeps no
-    /// records, so a connection with a budget is used only when this is set. Herrick.AI.Desktop sets it.
+    /// What a connection has spent since its budget month began, in US dollars, for its monthlyBudget: since
+    /// <see cref="Route.BudgetMonthStart"/>, local midnight on its budgetResetsOn day. Herrick.AI keeps no records, so
+    /// a connection with a budget is used only when this is set. Herrick.AI.Desktop sets it.
     /// </summary>
     public Func<Route, decimal>? SpentThisMonth { get; set; }
     /// <summary>Called just before a connection is sent a prompt.</summary>
@@ -177,7 +178,8 @@ public sealed partial class HerrickAI
             .Select(c => CheckQuotaAsync(c, requestId, refresh, ct)));
         return connections.Select(c => new Availability(c.Route, Unavailable(c) ?? "available",
             Wait(c)?.Until, c.Limits ?? [], c.CheckedAt,
-            c.Route.MonthlyBudget == null ? null : SpentThisMonth?.Invoke(c.Route))).ToArray();
+            c.Route.MonthlyBudget == null ? null : SpentThisMonth?.Invoke(c.Route),
+            c.Route.MonthlyBudget == null ? null : c.Route.BudgetMonth(Clock).End)).ToArray();
     }
 
     // With a stream, the answer's text is passed to it as it arrives.
@@ -340,11 +342,7 @@ public sealed partial class HerrickAI
     (string Reason, DateTimeOffset Until)? Wait(Connection connection)
     {
         if (connection.Route.MonthlyBudget is { } budget && SpentThisMonth?.Invoke(connection.Route) >= budget)
-        {
-            var now = Clock.GetLocalNow();
-            var next = new DateTime(now.Year, now.Month, 1).AddMonths(1);
-            return ("monthly budget reached", new DateTimeOffset(next, Clock.LocalTimeZone.GetUtcOffset(next)));
-        }
+            return ("monthly budget reached", connection.Route.BudgetMonth(Clock).End);
         return connection.Wait(Now);
     }
 

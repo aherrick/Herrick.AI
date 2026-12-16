@@ -302,20 +302,20 @@ function renderConnections(data, colors) {
   }));
 }
 
-// A monthly budget: what is left of it, from what this app has spent.
+// A monthly budget: what is left of it, from what this app has spent since the budget month began.
 function budget(c) {
   const left = Math.max(0, c.monthlyBudget - c.spentThisMonth);
   const share = c.monthlyBudget > 0 ? 100 * left / c.monthlyBudget : 0;
   const level = share <= 0 ? 'critical' : share <= 20 ? 'warning' : 'accent';
-  const now = new Date(), renews = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const date = iso => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
   return el('div', { class: 'meters' },
     el('span', { class: 'name' }, 'Budget'),
     el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
       'aria-valuenow': Math.round(share), 'aria-label': `Monthly budget: ${usd(left)} of ${usd(c.monthlyBudget)} left` },
       el('span', { style: `width:${share}%` })),
     el('span', { class: 'figure' }, `${usd(left)} left`),
-    el('span', { class: 'reset muted' }, `${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent this month, renews `
-      + `${renews.toLocaleDateString([], { month: 'short', day: 'numeric' })}.`));
+    el('span', { class: 'reset muted' }, `${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent since `
+      + `${date(c.budgetMonthStart)}, renews ${date(c.budgetResetsAt)}.`));
 }
 
 function meter(limit) {
