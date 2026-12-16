@@ -54,11 +54,17 @@ public abstract class OfflineTest : IDisposable
     }
 
     /// <summary>Answers HTTP requests in place of the providers, and counts them.</summary>
-    protected sealed class Stub(Func<HttpRequestMessage, string, HttpResponseMessage> respond) : HttpMessageHandler
+    protected sealed class Stub(Func<HttpRequestMessage, string, HttpResponseMessage> respond, bool models = true)
+        : HttpMessageHandler
     {
         public int Calls;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req, CancellationToken ct)
         {
+            // Claude's API first asks the Models API how much its model can write. Unless a test answers that itself,
+            // the stub answers as Anthropic does, and doesn't count it.
+            if (models && req.Method == HttpMethod.Get && req.RequestUri is { Host: "api.anthropic.com" } uri &&
+                uri.AbsolutePath.StartsWith("/v1/models/", StringComparison.Ordinal))
+                return Ok("""{"type":"model","max_tokens":128000}""");
             Calls++;
             return respond(req, req.Content == null ? "" : await req.Content.ReadAsStringAsync(ct));
         }

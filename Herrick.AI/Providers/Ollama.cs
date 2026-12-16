@@ -35,8 +35,7 @@ internal sealed class OllamaServer(Route route) : LocalServer(route)
             model = Model, stream = call.Streams, format = call.Schema,
             messages = call.Prompt.Instructions is { } system
                 ? new object[] { new { role = "system", content = system }, user }
-                : [user],
-            options = new { num_predict = call.MaxOutputTokens }
+                : [user]
         };
         return await call.PostAsync(server + "/api/chat", body, doc =>
         {

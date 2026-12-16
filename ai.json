@@ -9,7 +9,6 @@
   "reservePercent": 0,        // how much of each plan window to keep for yourself
   "timeoutSeconds": 300,
   "cooldownSeconds": 300,
-  "maxOutputTokens": 32000,
 
   "gemini": {
     "model": "gemini-4-hydrogen-low",
@@ -42,7 +41,10 @@
     "model": "claude-opus-5-5",
     "effort": "low",
     "cli": { "reservePercent": 25 }   // stops with 25% of a window left, which stays yours
-    // "api": { "key": "${HERRICK_AI_CLAUDE_KEY}" }
+    // "api": {
+    //   "key": "${HERRICK_AI_CLAUDE_KEY}",
+    //   "workspace": null   // the workspace to use, such as "wrkspc_01...", for a key that isn't scoped to one
+    // }
   },
   "copilot": {
     "model": "claude-sonnet-5.5",   // any model your Copilot plan offers

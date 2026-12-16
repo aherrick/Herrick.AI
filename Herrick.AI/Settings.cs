@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
@@ -53,8 +54,17 @@ public sealed class Settings
         if (outdated.Count > 0)
             throw new JsonException("ai.json has settings from Herrick.AI 1. Change them like this:" +
                 string.Concat(outdated.Select(change => Environment.NewLine + "- " + change)));
-        return document.RootElement.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+            return document.RootElement.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
+        // A setting that no longer does anything is passed over, so a file written for an earlier version still loads.
+        var root = JsonObject.Create(document.RootElement)!;
+        var retired = root.Select(p => p.Key).Where(name => Retired.Contains(name, StringComparer.OrdinalIgnoreCase));
+        foreach (var name in retired.ToArray()) root.Remove(name);
+        return root.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
     }
+
+    // maxOutputTokens capped every answer. Each AI now answers at its own length.
+    static readonly string[] Retired = ["maxOutputTokens"];
 
     /// <summary>
     /// The app's own ai.json, in the working directory or else beside the app, or null when it has none. The one
@@ -87,8 +97,6 @@ public sealed class Settings
     public int TimeoutSeconds { get; init; } = 300;
     /// <summary>How long a connection waits after a failure that reported no reset time.</summary>
     public int CooldownSeconds { get; init; } = 300;
-    /// <summary>The longest answer to ask for, where the connection takes a limit.</summary>
-    public int MaxOutputTokens { get; init; } = 32000;
 
     // Setting a provider records its position, so routes follow the file or object-initializer order.
     /// <summary>Gemini: the Antigravity CLI (agy) signed in with Google, and the Gemini API.</summary>
@@ -132,8 +140,8 @@ public sealed class Settings
     internal IReadOnlyList<Route> Routes()
     {
         if (providers.Count == 0) throw new ArgumentException("Configure at least one provider.");
-        if (TimeoutSeconds is < 1 or > 86400 || CooldownSeconds is < 1 or > 31536000 || MaxOutputTokens < 1)
-            throw new ArgumentException("Check timeoutSeconds, cooldownSeconds and maxOutputTokens.");
+        if (TimeoutSeconds is < 1 or > 86400 || CooldownSeconds is < 1 or > 31536000)
+            throw new ArgumentException("Check timeoutSeconds and cooldownSeconds.");
         if (ReservePercent is < 0 or > 100) throw new ArgumentException("Set reservePercent from 0 to 100.");
         var routes = providers.SelectMany(p => p.Routes(this)).ToArray();
         return [.. routes.Where(r => !r.PayAsYouGo), .. routes.Where(r => r.PayAsYouGo)];
@@ -151,6 +159,8 @@ public sealed class Settings
             throw new ArgumentException($"Invalid configuration for {id}.");
         if (route.Mode == "api" && string.IsNullOrWhiteSpace(route.Key))
             throw new ArgumentException($"Give {id} a key, such as \"key\": \"${{MY_API_KEY}}\".");
+        if (route.Workspace != null && route.Provider != "claude")
+            throw new ArgumentException($"{id} has a workspace, which only Claude's api takes.");
         if (route.ReservePercent is < 0 or > 100) throw new ArgumentException($"Set {id}'s reservePercent from 0 to 100.");
         if (route.MonthlyBudget != null && !route.AllowPayAsYouGo)
             throw new ArgumentException(
@@ -210,7 +220,7 @@ public sealed record ProviderSettings(string Model, string? Effort = null, CliSe
             routes.Add(new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
                 api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
                 Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget)
-                { Key = api.Key });
+                { Key = api.Key, Workspace = api.Workspace });
         return routes.Select(Settings.Valid).ToArray();
     }
 }
@@ -240,8 +250,12 @@ public sealed record CliSettings(string? CliPath = null, string? Model = null, s
 /// The client must be told what was spent: Herrick.AI.Desktop does that.
 /// </param>
 /// <param name="Price">This API's own price.</param>
+/// <param name="Workspace">
+/// Claude's API only: the workspace to use, such as "wrkspc_01...", for a key that isn't scoped to one. It may hold
+/// ${NAME}.
+/// </param>
 public sealed record ApiSettings(string Key, string? Endpoint = null, string? Model = null, string? Effort = null,
-    bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null);
+    bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null, string? Workspace = null);
 
 /// <summary>A model served on this machine, by Ollama or Foundry Local. Prompts stay here, and cost nothing.</summary>
 /// <param name="Model">The model to ask for, such as "qwen3-vl:8b". It must be installed.</param>

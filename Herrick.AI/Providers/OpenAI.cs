@@ -21,7 +21,6 @@ internal abstract class ResponsesApi(Route route, string url) : ApiProvider(rout
             model = Model,
             instructions = call.Prompt.Instructions,
             store = false,
-            max_output_tokens = call.MaxOutputTokens,
             input = new[] { new { role = "user", content } },
             reasoning = Effort == null ? null : new { effort = Effort },
             text = call.Schema is not { } schema ? null : new

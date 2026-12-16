@@ -4,7 +4,8 @@ namespace Herrick.AI.Providers;
 
 /// <summary>
 /// One connection's protocol: a prompt in, a reply out, nothing remembered. The client keeps cooldowns and
-/// allowances, so providers hold no state. Optional abilities: <see cref="IQuotaCheck"/> and <see cref="IBatchApi"/>.
+/// allowances, so providers hold no state, apart from what never changes, such as how much a Claude model can write.
+/// Optional abilities: <see cref="IQuotaCheck"/> and <see cref="IBatchApi"/>.
 /// </summary>
 internal abstract class Provider(Route route)
 {

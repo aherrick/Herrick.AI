@@ -89,6 +89,11 @@ public sealed partial class HerrickAI
                 if (call.InputFileId != null)
                     file?.Write(requestId, "batch-upload", new { route.Provider, call.InputFileId });
             }
+            // Claude's API looks up its model's output limit while the requests are prepared, before anything is sent.
+            catch (Miss miss)
+            {
+                Report(miss.Message);
+            }
             catch (Exception e) when (e is HttpRequestException or IOException or JsonException or OperationCanceledException)
             {
                 ct.ThrowIfCancellationRequested();

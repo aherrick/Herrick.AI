@@ -56,6 +56,29 @@ public class PromptTests : OfflineTest
     }
 
     [Fact]
+    public async Task ClaudeAsksForAllItsModelCanWriteInItsWorkspace()
+    {
+        var sent = new List<(string Path, string? Workspace, JsonNode? Body)>();
+        var stub = new Stub((req, body) =>
+        {
+            sent.Add((req.RequestUri!.AbsolutePath,
+                req.Headers.TryGetValues("anthropic-workspace-id", out var ids) ? ids.Single() : null,
+                body.Length > 0 ? JsonNode.Parse(body) : null));
+            return Ok(req.Method == HttpMethod.Get
+                ? """{"type":"model","max_tokens":64000}"""
+                : """{"stop_reason":"end_turn","content":[{"type":"text","text":"hi"}]}""");
+        }, models: false);
+        using var http = new HttpClient(stub);
+        var settings = new Settings { Claude = new("test-model", Api: new(Var(Key), Workspace: "wrkspc_test")) };
+        var claude = new HerrickAI(settings, http);
+        await claude.QueryAsync("one");
+        await claude.QueryAsync("two");
+        Assert.True(sent.Select(s => s.Path).SequenceEqual(["/v1/models/test-model", "/v1/messages", "/v1/messages"]) &&
+            sent.All(s => s.Workspace == "wrkspc_test") && sent.Skip(1).All(s => (int?)s.Body?["max_tokens"] == 64000),
+            "Claude asks for as much as its model can write, read once from the Models API, in the key's workspace");
+    }
+
+    [Fact]
     public async Task ClisGetInstructionsFirstOrAsTheSystemPrompt()
     {
         var (png, _) = await Images();

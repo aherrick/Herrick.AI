@@ -8,22 +8,30 @@ namespace Herrick.AI.Providers;
 /// <summary>Anthropic's Messages API. Native batches use Message Batches.</summary>
 internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
 {
+    // How much the model can write, which never changes, read from the Models API the first time a prompt needs it.
+    int maxTokens;
+
     public string BatchRoot => "https://api.anthropic.com/v1/";
     protected override string Url(Call call) => BatchRoot + "messages";
+
+    // A key that isn't scoped to a workspace names one with every request.
     public override (string Name, string Value)[] Headers(string key) =>
-        [("x-api-key", key), ("anthropic-version", "2023-06-01")];
+        Variables.Expand(Route.Workspace) is { Length: > 0 } workspace
+            ? [("x-api-key", key), ("anthropic-version", "2023-06-01"), ("anthropic-workspace-id", workspace)]
+            : [("x-api-key", key), ("anthropic-version", "2023-06-01")];
 
     public override async Task<object> BodyAsync(Call call, CancellationToken ct)
     {
         var content = await call.PartsAsync(
             text => new { type = "text", text },
             image => new { type = "image", source = new { type = "base64", media_type = image.Mime, data = image.Data } }, ct);
+        var limit = await MaxTokensAsync(call, ct);
         return new
         {
             model = Model,
             system = call.Prompt.Instructions,
             messages = new[] { new { role = "user", content } },
-            max_tokens = call.MaxOutputTokens,
+            max_tokens = limit,
             output_config = Effort == null && call.Schema == null ? null : new
             {
                 effort = Effort,
@@ -31,6 +39,16 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
             },
             stream = call.Streams ? true : (bool?)null
         };
+    }
+
+    // Claude's API takes no prompt without max_tokens, so each asks for as much as the model can write, and the
+    // model answers at its own length.
+    async Task<int> MaxTokensAsync(Call call, CancellationToken ct)
+    {
+        if (maxTokens == 0)
+            maxTokens = (int?)(await call.GetAsync(BatchRoot + "models/" + Uri.EscapeDataString(Model), ct,
+                Headers(call.Key)))["max_tokens"] ?? throw new Miss($"Claude didn't say how much {Model} can write");
+        return maxTokens;
     }
 
     protected override Streamed NewStream() => new MessageStream();

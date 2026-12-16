@@ -108,6 +108,10 @@ public class SettingsTests : OfflineTest
     }
 
     [Fact]
+    public void ASettingThatNoLongerDoesAnythingStillLoads() =>
+        _ = new HerrickAI(Settings.Parse("""{ "maxOutputTokens": 32000, "claude": { "model": "a", "cli": {} } }"""));
+
+    [Fact]
     public void SettingsFromVersionOneSayWhatToChange()
     {
         var error = Assert.Throws<JsonException>(() => Settings.Load(Write("""
@@ -190,6 +194,7 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"claude":{"model":"a","cli":{"reservePercent":101}}}""", "Reject a reserve over 100%")]
     [InlineData("""{"reservePercent":-1,"claude":{"model":"a","cli":{}}}""", "Reject a negative reserve")]
     [InlineData("""{"claude":{"model":"a","api":{"key":"${KEY}","reservePercent":10}}}""", "Reject a reserve on an API")]
+    [InlineData("""{"openai":{"model":"a","api":{"key":"${KEY}","workspace":"wrkspc_x"}}}""", "Reject a workspace on an API other than Claude's")]
     [InlineData("""{"ollama":{"model":"auto"}}""", "Reject the removed auto model")]
     [InlineData("""{"foundryLocal":{"model":"AUTO","endpoint":"http://localhost:5272"}}""", "Reject auto in any case")]
     [InlineData("""{"ollama":{}}""", "Require a local model")]

@@ -33,7 +33,6 @@ internal sealed class AzureFoundryApi : ApiProvider
         {
             model = Model,
             messages = ChatCompletions.Messages(call.Prompt.Instructions, content),
-            max_completion_tokens = call.MaxOutputTokens,
             reasoning_effort = Effort,
             response_format = call.Schema is not { } schema ? null : new
             {

@@ -103,12 +103,13 @@ Claude Code answers first. When its plan is down to 25%, or it fails, Azure Foun
 | `monthlyBudget` | The most one `cli` or `api` may spend in a calendar month, in dollars. Needs a price, and on a `cli`, `allowPayAsYouGo`. |
 | `price` | Dollars per million tokens, `input`, `output` and optionally `cachedInput`, on a provider or in its `cli` or `api`. Fills in a cost an answer didn't report. |
 | `key` | An API's key. `"${MY_API_KEY}"` reads it from that environment variable. |
+| `workspace` | Claude's `api` only: the workspace to use, such as `"wrkspc_01..."`, for a key that isn't scoped to one. Claude refuses such a key without it. |
 | `cliPath` / `endpoint` | A CLI or server that isn't the usual one. Leave them out, or `null`, for the defaults. Azure Foundry needs its `endpoint`. |
 | `fetchQuota` | On by default. Reads free allowance checks before sending. |
 | `logToFile` / `logDirectory` | Write diagnostics to a daily text file, by default in `%LOCALAPPDATA%\Herrick.AI\logs` |
-| `timeoutSeconds` / `cooldownSeconds` / `maxOutputTokens` | Attempt timeout, the wait after a failure that reported no reset, and the output cap |
+| `timeoutSeconds` / `cooldownSeconds` | Attempt timeout, and the wait after a failure that reported no reset |
 
-`${NAME}` works in `key`, `endpoint`, `cliPath` and `logDirectory`. It is read each time it is used, from the app's environment, then on Windows from your user variables, so a key set with `setx` works without restarting anything. You can write a key itself instead, but then keep the file private. `ai.json` may have `//` comments and trailing commas.
+`${NAME}` works in `key`, `endpoint`, `workspace`, `cliPath` and `logDirectory`. It is read each time it is used, from the app's environment, then on Windows from your user variables, so a key set with `setx` works without restarting anything. You can write a key itself instead, but then keep the file private. `ai.json` may have `//` comments and trailing commas.
 
 What you already pay for always comes first. APIs, and a plan's paid overage, are tried only after every plan and local model has had its turn, however high they are in the file. Every `api` in the file may spend: writing it there is the permission, so leave out an API you don't want to pay for. A plan that bills overage once it runs out, such as Grok pay-as-you-go, Codex credits or Copilot's paid premium requests, counts as pay-as-you-go from that point: without `allowPayAsYouGo`, the SDK moves on instead. Check your account's billing and overage settings too.
 
@@ -119,6 +120,8 @@ A free-tier API key works like any other `api`. Herrick.AI can't tell it from a 
 A monthly budget caps what one connection spends, as when a monthly credit pays for it. It needs a price, because most APIs don't say what an answer cost. Herrick.AI knows the list prices of `gpt-6.1-sol`, `gpt-5.6-luna`, `claude-opus-5-5` and `gemini-3.5-flash-lite`, as of December 2026. Give a `price` for any other model, or to replace one of those. The client must also know what was spent this month: set `ai.SpentThisMonth`, or send prompts through [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app), which records every answer's cost. Without either, a connection with a budget is skipped as `budget not tracked`. Once its spending reaches the budget, it is skipped as `monthly budget reached` until local midnight on the first of next month.
 
 For Azure Foundry, `endpoint` is an HTTPS URL ending in `/openai/v1/`, and `model` is your deployment name.
+
+Each AI answers at its own length: Herrick.AI sets no limit. Claude's API takes no prompt without one, so it asks for as much as the model can write, which it reads once from Claude's Models API.
 
 The supplied [ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json) lists every provider and every setting, with `null` where the default applies, and comments on what each does. Out of the box nothing spends money: the paid APIs are commented out and the free-tier Gemini API waits for its key, so only the CLIs and local models run. Add, remove or move entries to choose your chain. Remove a provider to stop using it, or just its `cli` or `api` to stop that connection. The SDK stops at the first valid response.
 
@@ -326,6 +329,10 @@ Set them as environment variables for your user, such as `setx Desktop__Port 740
 The first run copies the sample `ai.json` into the data folder. It answers apps that send no settings of their own. Edit that copy with **Edit settings**: it applies as soon as you save it, and the app keeps what it learned about connections still set up the same way. A save with a mistake changes nothing, and the tray says what's wrong. The database keeps one row per attempt, with the app that sent it, and per allowance reading, never prompts, images or answers. Only requests sent through the app are recorded. Apps that call the SDK directly keep their usage to themselves.
 
 The server answers only requests addressed to this machine, and refuses requests from other web pages.
+
+## Upgrading to 2.0.14
+
+`maxOutputTokens` is gone: each AI answers at its own length. A file that still has it loads, and the setting does nothing, so you can take it out. Claude's `api` can name a `workspace`, for a key that isn't scoped to one.
 
 ## Upgrading to 2.0.13
 

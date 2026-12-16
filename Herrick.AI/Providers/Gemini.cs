@@ -54,7 +54,6 @@ internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
             contents = new[] { new { role = "user", parts } },
             generationConfig = new
             {
-                maxOutputTokens = call.MaxOutputTokens,
                 responseJsonSchema = call.Schema,
                 responseMimeType = call.Prompt.Schema == null ? null : "application/json",
                 thinkingConfig = Effort == null ? null : new { thinkingLevel = Effort.ToUpperInvariant() }

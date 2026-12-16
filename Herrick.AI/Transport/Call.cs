@@ -35,7 +35,6 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
 
     public Prompt Prompt => prompt;
     public string Key => key;
-    public int MaxOutputTokens => settings.MaxOutputTokens;
     public TimeSpan Timeout => TimeSpan.FromSeconds(settings.TimeoutSeconds);
     public DateTimeOffset Now => clock.GetUtcNow();
     public DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
@@ -100,8 +99,14 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
 
     // ---- HTTP ----
 
-    public async Task<JsonNode?> GetJsonAsync(string url, CancellationToken ct) =>
-        JsonNode.Parse(await http.GetStringAsync(url, ct));
+    /// <summary>Reads JSON from an API, sent with its headers. A failure is a miss, as it is for a post.</summary>
+    public async Task<JsonNode> GetAsync(string url, CancellationToken ct, params (string Name, string Value)[] headers)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Get, url);
+        using var response = await SendAsync(message, headers, ct);
+        return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))
+            ?? throw new JsonException("Empty response.");
+    }
 
     /// <summary>
     /// Posts JSON and parses the answer. With a stream, the answer is read as it arrives, as server-sent events or a
@@ -112,20 +117,8 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         CancellationToken ct, params (string Name, string Value)[] headers)
     {
         using var message = new HttpRequestMessage(HttpMethod.Post, url) { Content = JsonContent.Create(body, options: Wire) };
-        foreach (var (name, value) in headers) message.Headers.Add(name, value);
-        using var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+        using var response = await SendAsync(message, headers, ct);
         var limits = ReadRateLimits(response);
-        if (!response.IsSuccessStatusCode)
-        {
-            var raw = await response.Content.ReadAsStringAsync(ct);
-            var code = (int)response.StatusCode;
-            var noCredit = raw.Contains("credit balance is too low", StringComparison.OrdinalIgnoreCase)
-                || raw.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase);
-            var retry = response.Headers.RetryAfter;
-            var until = retry?.Date ?? Now + (retry?.Delta ?? TimeSpan.FromSeconds(settings.CooldownSeconds));
-            throw new Miss(noCredit ? "insufficient quota" : $"HTTP {code}",
-                noCredit || code is 401 or 402 or 403 or 408 or 429 or >= 500 ? until : null, limits);
-        }
         try
         {
             var doc = stream == null
@@ -136,6 +129,26 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         catch (Exception e) when (e is InvalidOperationException or ArgumentOutOfRangeException or FormatException)
         {
             throw new Miss("unexpected response", limits: limits);
+        }
+    }
+
+    // Sends a request with its headers. A failure is a miss, with the rate-limit headers that came with it.
+    async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, (string Name, string Value)[] headers,
+        CancellationToken ct)
+    {
+        foreach (var (name, value) in headers) message.Headers.Add(name, value);
+        var response = await http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.IsSuccessStatusCode) return response;
+        using (response)
+        {
+            var raw = await response.Content.ReadAsStringAsync(ct);
+            var code = (int)response.StatusCode;
+            var noCredit = raw.Contains("credit balance is too low", StringComparison.OrdinalIgnoreCase)
+                || raw.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase);
+            var retry = response.Headers.RetryAfter;
+            var until = retry?.Date ?? Now + (retry?.Delta ?? TimeSpan.FromSeconds(settings.CooldownSeconds));
+            throw new Miss(noCredit ? "insufficient quota" : $"HTTP {code}",
+                noCredit || code is 401 or 402 or 403 or 408 or 429 or >= 500 ? until : null, ReadRateLimits(response));
         }
     }
 

@@ -27,6 +27,9 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
 
     /// <summary>The API key, or the ${NAME} that holds it. Never shown or logged.</summary>
     internal string? Key { get; init; }
+
+    /// <summary>Claude's API only: the workspace a key that isn't scoped to one uses. It may hold ${NAME}.</summary>
+    internal string? Workspace { get; init; }
 }
 
 /// <summary>A model's price in US dollars per million tokens, for the costs a provider doesn't report.</summary>
