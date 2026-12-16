@@ -45,7 +45,8 @@ public class PromptTests : OfflineTest
         var (system, user) = (foundry[0]!, foundry[^1]!);
         Assert.True((string?)openai["instructions"] == "You date houses." &&
             Join(openai["input"]![0]!["content"], p => (string?)p["type"] == "input_image" ? Mime((string?)p["image_url"]) : (string?)p["text"]) == Order &&
-            (string?)claude["system"] == "You date houses." &&
+            (string?)claude["system"]?[0]?["text"] == "You date houses." &&
+            (string?)claude["system"]?[0]?["cache_control"]?["type"] == "ephemeral" &&
             Join(claude["messages"]![0]!["content"], p => (string?)p["source"]?["media_type"] ?? (string?)p["text"]) == Order &&
             (string?)gemini["systemInstruction"]?["parts"]?[0]?["text"] == "You date houses." &&
             Join(gemini["contents"]![0]!["parts"], p => (string?)p["inlineData"]?["mimeType"] ?? (string?)p["text"]) == Order &&
@@ -126,6 +127,53 @@ public class PromptTests : OfflineTest
         await Assert.ThrowsAnyAsync<ArgumentException>(() => client.QueryAsync<House>(new Prompt("x") { Schema = Built }));
         await Assert.ThrowsAnyAsync<ArgumentException>(() => client.QueryAsync(new Prompt(" ")));
         Assert.True(stub.Calls == calls, "An invalid schema, a schema with a type, or an empty prompt is refused before sending");
+    }
+
+    [Fact]
+    public async Task ClaudeIsGivenASchemaAsAToolToCall()
+    {
+        var bodies = new List<JsonNode>();
+        var stub = new Stub((_, body) =>
+        {
+            var sent = JsonNode.Parse(body)!;
+            bodies.Add(sent);
+            return Ok(sent["tools"] is null
+                ? """{"stop_reason":"end_turn","content":[{"type":"text","text":"[1925, 1931]"}]}"""
+                : """{"stop_reason":"tool_use","content":[{"type":"text","text":"Here it is."},{"type":"tool_use","id":"t1","name":"answer","input":{"year":1925}}]}""");
+        });
+        using var http = new HttpClient(stub);
+        var claude = new HerrickAI(new() { Claude = Api() }, http);
+        var dated = await claude.QueryAsync(new Prompt("When was it built?") { Instructions = "You date houses.", Schema = Built });
+        var years = await claude.QueryAsync(new Prompt("When were they built?")
+            { Schema = """{"type":"array","items":{"type":"integer"}}""" });
+        var (asTool, asList) = (bodies[0], bodies[1]);
+        Assert.True(dated.Provider == "claude" && (int?)JsonNode.Parse(dated.AsJson())?["year"] == 1925 &&
+            (string?)asTool["tools"]?[0]?["name"] == "answer" &&
+            asTool["tools"]?[0]?["input_schema"]?.ToJsonString() == JsonNode.Parse(Built)!.ToJsonString() &&
+            asTool["output_config"]?["format"] == null && (string?)asTool["output_config"]?["effort"] == "low" &&
+            (string?)asTool["system"]?[0]?["text"] == "You date houses.\n\nAnswer only by calling the answer tool." &&
+            (string?)asTool["system"]?[0]?["cache_control"]?["type"] == "ephemeral",
+            "Claude gets an object schema as a tool to call, cached with the instructions, and what it passes is the answer");
+        Assert.True(JsonNode.Parse(years.AsJson())?.AsArray().Count == 2 && asList["tools"] == null &&
+            (string?)asList["output_config"]?["format"]?["type"] == "json_schema" && asList["system"] == null,
+            "A schema that isn't an object still goes to Claude's strict output");
+    }
+
+    [Fact]
+    public async Task AnApiSaysWhyItTurnedARequestDown()
+    {
+        var stub = new Stub((req, _) => req.RequestUri!.Host == "api.anthropic.com"
+            ? new(HttpStatusCode.BadRequest) { Content = new StringContent(
+                """{"type":"error","error":{"type":"invalid_request_error","message":"For 'number' type,\n properties maximum, minimum are not supported."}}""") }
+            : new(HttpStatusCode.Unauthorized) { Content = new StringContent(
+                """{"error":{"message":"Incorrect API key provided: sk-...abcd.","type":"invalid_request_error"}}""") });
+        using var http = new HttpClient(stub);
+        var failed = await Assert.ThrowsAnyAsync<UnavailableException>(() =>
+            new HerrickAI(new() { Claude = Api(), OpenAI = Api() }, http).QueryAsync("hello"));
+        var status = failed.Attempts.ToDictionary(a => a.Id, a => a.Status);
+        Assert.True(status["claude-api"] == "HTTP 400: For 'number' type, properties maximum, minimum are not supported." &&
+            status["openai-api"] == "HTTP 401",
+            "A refused request says why, on one line, but a sign-in error keeps only its code");
     }
 
     [Fact]

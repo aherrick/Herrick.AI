@@ -64,7 +64,7 @@ Install commands are for PowerShell. Reopen your terminal after installation.
 
 Copilot has only a `cli`, and its `model` can be any model your Copilot plan offers, such as `claude-sonnet-5.5`. Each prompt runs the Copilot CLI with its tools turned off, in a folder of its own that is deleted afterwards, so your own Copilot sessions, plugins and instructions are left as they are. It uses the account you signed in with, or a GitHub token in `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` or `GITHUB_TOKEN`.
 
-`api` calls a provider's API with your API key, inside the `gemini`, `grok`, `openai`, `claude` or `azureFoundry` entry. Azure Foundry is separate from Foundry Local.
+`api` calls a provider's API with your API key, inside the `gemini`, `grok`, `openai`, `claude` or `azureFoundry` entry. Azure Foundry is separate from Foundry Local. Claude's API caches a prompt's instructions and schema for 5 minutes from each use, so an app that repeats them pays a quarter more for them once, then a tenth or less.
 
 Foundry Local and Ollama run models on this computer. Name the model to use, as in `"ollama": { "model": "qwen3-vl:8b" }`, and load it first as in the table above. Ollama defaults to `http://localhost:11434`. A local server must be on this machine, and Ollama's cloud models aren't used.
 
@@ -172,7 +172,7 @@ Console.WriteLine(house.Data.Color);
 record House(string Color);
 ```
 
-The SDK generates a JSON schema from `House`, sends it through the provider's schema option where supported, and validates and deserializes the response. JSON wrappers and common formatting mistakes are cleaned up. Invalid responses fall through to the next configured provider. Foundry Local receives the schema as an instruction and its result is validated in the SDK. Model support for native schemas varies.
+The SDK generates a JSON schema from `House`, sends it through the provider's schema option where supported, and validates and deserializes the response. JSON wrappers and common formatting mistakes are cleaned up. Invalid responses fall through to the next configured provider. Foundry Local receives the schema as an instruction and its result is validated in the SDK. Claude's API receives it as a tool it's asked to call, because its strict JSON output refuses number ranges and large schemas; what Claude passes the tool is the answer, validated the same way. Model support for native schemas varies.
 
 Plain `QueryAsync("...")` returns text without imposing JSON. Ask for JSON in your prompt if you want it as text. `reply.AsJson()` optionally cleans that existing response without sending another request.
 

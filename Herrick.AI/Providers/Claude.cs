@@ -20,23 +20,34 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
             ? [("x-api-key", key), ("anthropic-version", "2023-06-01"), ("anthropic-workspace-id", workspace)]
             : [("x-api-key", key), ("anthropic-version", "2023-06-01")];
 
+    // A schema is given as a tool that Claude is asked to call, and what it passes the tool is the answer. Claude's
+    // strict JSON output, which would force the answer to match, refuses number ranges and big schemas, and Opus can't
+    // be made to call a tool. Either way, the answer is checked against the whole schema. A tool's input must be an
+    // object, so a schema of anything else still goes to the strict output.
+    const string AnswerTool = "answer";
+
     public override async Task<object> BodyAsync(Call call, CancellationToken ct)
     {
         var content = await call.PartsAsync(
             text => new { type = "text", text },
             image => new { type = "image", source = new { type = "base64", media_type = image.Mime, data = image.Data } }, ct);
         var limit = await MaxTokensAsync(call, ct);
+        var tool = call.Schema is JsonObject schema && schema["type"] is JsonValue type &&
+            type.TryGetValue(out string? kind) && kind == "object" ? schema : null;
+        var format = call.Schema is { } strict && tool == null ? new { type = "json_schema", schema = strict } : null;
+        var instructions = tool == null ? call.Prompt.Instructions : string.Join("\n\n",
+            new[] { call.Prompt.Instructions, $"Answer only by calling the {AnswerTool} tool." }.OfType<string>());
         return new
         {
             model = Model,
-            system = call.Prompt.Instructions,
+            // The tool and the instructions, which an app repeats in every prompt, are cached for 5 minutes from each
+            // use. They cost a quarter more the first time and a tenth or less after. Too short to cache, they aren't.
+            system = instructions == null ? null
+                : new[] { new { type = "text", text = instructions, cache_control = new { type = "ephemeral" } } },
             messages = new[] { new { role = "user", content } },
             max_tokens = limit,
-            output_config = Effort == null && call.Schema == null ? null : new
-            {
-                effort = Effort,
-                format = call.Schema is not { } schema ? null : new { type = "json_schema", schema }
-            },
+            tools = tool == null ? null : new[] { new { name = AnswerTool, description = "Your answer.", input_schema = tool } },
+            output_config = Effort == null && format == null ? null : new { effort = Effort, format },
             stream = call.Streams ? true : (bool?)null
         };
     }
@@ -97,7 +108,14 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
 
     public override Reply Parse(JsonNode doc)
     {
-        var text = (string?)doc["stop_reason"] is "end_turn" or "stop_sequence" ? TextOf(doc["content"]) : "";
+        // An answer given to the tool is what Claude passed it. Otherwise it's the text of a reply that finished.
+        var text = (string?)doc["stop_reason"] switch
+        {
+            "tool_use" => (doc["content"] as JsonArray)?.FirstOrDefault(block =>
+                (string?)block?["type"] == "tool_use" && (string?)block?["name"] == AnswerTool)?["input"]?.ToJsonString() ?? "",
+            "end_turn" or "stop_sequence" => TextOf(doc["content"]),
+            _ => ""
+        };
         var u = doc["usage"];
         var cached = u?["cache_read_input_tokens"].Long();
         // input_tokens leaves out cache reads and writes; add them for the whole prompt.

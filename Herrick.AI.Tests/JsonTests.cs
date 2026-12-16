@@ -95,7 +95,7 @@ public class JsonTests : OfflineTest
             JsonNode? schema = name switch
             {
                 "gemini" => sent["generationConfig"]?["responseJsonSchema"],
-                "claude" => sent["output_config"]?["format"]?["schema"],
+                "claude" => sent["tools"]?[0]?["input_schema"],
                 "azureFoundry" => sent["response_format"]?["json_schema"]?["schema"],
                 "ollama" => sent["format"],
                 _ => JsonNode.Parse(sent["messages"]![0]!["content"]!.ToString()
@@ -105,7 +105,7 @@ public class JsonTests : OfflineTest
             return Ok(name switch
             {
                 "gemini" => """{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"{\"color\":\"blue\"}"}]}}]}""",
-                "claude" => """{"stop_reason":"end_turn","content":[{"type":"text","text":"{\"color\":\"blue\"}"}]}""",
+                "claude" => """{"stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"answer","input":{"color":"blue"}}]}""",
                 "ollama" => """{"done":true,"message":{"content":"{\"color\":\"blue\"}"}}""",
                 _ => """{"choices":[{"finish_reason":"stop","message":{"content":"{\"color\":\"blue\"}"}}]}"""
             });

@@ -147,9 +147,27 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
                 || raw.Contains("insufficient_quota", StringComparison.OrdinalIgnoreCase);
             var retry = response.Headers.RetryAfter;
             var until = retry?.Date ?? Now + (retry?.Delta ?? TimeSpan.FromSeconds(settings.CooldownSeconds));
-            throw new Miss(noCredit ? "insufficient quota" : $"HTTP {code}",
+            throw new Miss(noCredit ? "insufficient quota" : Refused(code, raw),
                 noCredit || code is 401 or 402 or 403 or 408 or 429 or >= 500 ? until : null, ReadRateLimits(response));
         }
+    }
+
+    // "HTTP 400", and for a request the API turned down, the reason it gave, on one line and cut short. A sign-in error
+    // keeps only its code, as its message can repeat part of the key.
+    static string Refused(int code, string raw)
+    {
+        string? reason = null;
+        if (code is >= 400 and < 500 and not (401 or 403))
+            try
+            {
+                var error = (JsonNode.Parse(raw) as JsonObject)?["error"];
+                var message = error is JsonObject details ? details["message"] : error;
+                if (message?.GetValueKind() == JsonValueKind.String) reason = message.GetValue<string>();
+            }
+            catch (JsonException) { }
+        if (string.IsNullOrWhiteSpace(reason)) return $"HTTP {code}";
+        reason = string.Join(' ', reason.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return $"HTTP {code}: {(reason.Length > 200 ? reason[..199] + "…" : reason)}";
     }
 
     // Each event's JSON, from a "data:" line of server-sent events or a line of its own. Blank lines, event names and
