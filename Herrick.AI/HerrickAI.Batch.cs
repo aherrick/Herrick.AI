@@ -192,7 +192,7 @@ public sealed partial class HerrickAI
                 if (contract != null)
                 {
                     clean = JsonRepair.Read(answer.Text);
-                    if (!contract.Evaluate(JsonNode.Parse(clean.Text)).IsValid) throw new Miss("schema mismatch");
+                    SchemaProblems.Check(contract, clean.Text);
                     read?.Invoke(id, clean.Text);
                 }
             }

@@ -408,10 +408,7 @@ public sealed partial class HerrickAI
         {
             throw new ArgumentException("Schema is not a valid JSON schema.", nameof(schema), e);
         }
-        return json =>
-        {
-            if (!contract.Evaluate(JsonNode.Parse(json)).IsValid) throw new Miss("schema mismatch");
-        };
+        return json => SchemaProblems.Check(contract, json);
     }
 
     static string NewId() => Guid.NewGuid().ToString("N");

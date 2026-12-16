@@ -101,7 +101,7 @@ public class BatchTests : OfflineTest
         complete = true;
         var results = await resumed.GetBatchResultsAsync<House>(job);
         Assert.True(results.Select(r => r.Id).SequenceEqual(["a", "b", "c"]) &&
-            results[0].Error == "schema mismatch" && results[1].Response?.Data.Color == "blue" &&
+            results[0].Error?.StartsWith("schema mismatch: ", StringComparison.Ordinal) == true && results[1].Response?.Data.Color == "blue" &&
             results[1].Response?.Usage?.TotalTokens == 14 && results[2].Error != null && submissions == 1,
             name + " maps partial results by input ID, validates types and reports tokens without retrying");
         var raw = await resumed.GetBatchResultsAsync(job);

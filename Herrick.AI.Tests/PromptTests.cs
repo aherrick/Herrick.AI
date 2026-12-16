@@ -118,7 +118,7 @@ public class PromptTests : OfflineTest
         using var http = new HttpClient(stub);
         var client = new HerrickAI(new() { OpenAI = Api(), Grok = Api() }, http);
         var dated = await client.QueryAsync(new Prompt("When was it built?") { Schema = Built });
-        Assert.True(dated.Provider == "grok" && dated.Attempts[0].Status == "schema mismatch" &&
+        Assert.True(dated.Provider == "grok" && dated.Attempts[0].Status.StartsWith("schema mismatch: /year: ", StringComparison.Ordinal) &&
             (int?)JsonNode.Parse(dated.AsJson())?["year"] == 1925 &&
             sentSchemas.Count == 2 && sentSchemas.All(s => s == JsonNode.Parse(Built)!.ToJsonString()),
             "A schema you write is enforced, checked, and its mismatches go to the next connection");
@@ -152,11 +152,59 @@ public class PromptTests : OfflineTest
             asTool["tools"]?[0]?["input_schema"]?.ToJsonString() == JsonNode.Parse(Built)!.ToJsonString() &&
             asTool["output_config"]?["format"] == null && (string?)asTool["output_config"]?["effort"] == "low" &&
             (string?)asTool["system"]?[0]?["text"] == "You date houses.\n\nAnswer only by calling the answer tool." &&
-            (string?)asTool["system"]?[0]?["cache_control"]?["type"] == "ephemeral",
-            "Claude gets an object schema as a tool to call, cached with the instructions, and what it passes is the answer");
+            (string?)asTool["system"]?[0]?["cache_control"]?["type"] == "ephemeral" &&
+            (string?)asTool["tool_choice"]?["type"] == "auto" &&
+            (bool?)asTool["tool_choice"]?["disable_parallel_tool_use"] == true,
+            "Claude gets an object schema as a tool to call once, cached with the instructions, and what it passes is the answer");
         Assert.True(JsonNode.Parse(years.AsJson())?.AsArray().Count == 2 && asList["tools"] == null &&
+            asList["tool_choice"] == null &&
             (string?)asList["output_config"]?["format"]?["type"] == "json_schema" && asList["system"] == null,
             "A schema that isn't an object still goes to Claude's strict output");
+    }
+
+    [Fact]
+    public async Task ClaudeCorrectsAnAnswerThatDoesntMatch()
+    {
+        var bodies = new List<JsonNode>();
+        // The first answer gives the year in words, with a property the schema doesn't have, after a thinking block.
+        // Told what's wrong, Claude gives a number.
+        const string first = """[{"type":"thinking","thinking":"","signature":"abc"},{"type":"tool_use","id":"t1","name":"answer","input":{"year":"about 1925","era":"20s"}}]""";
+        var stub = new Stub((_, body) =>
+        {
+            bodies.Add(JsonNode.Parse(body)!);
+            var content = bodies.Count == 1 ? first
+                : """[{"type":"tool_use","id":"t2","name":"answer","input":{"year":1925}}]""";
+            return Ok($$"""{"stop_reason":"tool_use","usage":{"input_tokens":100,"cache_read_input_tokens":50,"output_tokens":10},"content":{{content}}}""");
+        });
+        using var http = new HttpClient(stub);
+        var dated = await new HerrickAI(new() { Claude = Api() }, http)
+            .QueryAsync(new Prompt("When was it built?") { Schema = Built });
+        var turns = bodies[^1]["messages"]!.AsArray();
+        var told = turns[^1]?["content"]?[0];
+        Assert.True((int?)JsonNode.Parse(dated.AsJson())?["year"] == 1925 && dated.Attempts.Count == 1 &&
+            bodies.Count == 2 && dated.Usage?.InputTokens == 300 && dated.Usage?.CachedInputTokens == 100 &&
+            dated.Usage?.OutputTokens == 20,
+            "An answer that doesn't match goes back to Claude, and what both answers cost is counted");
+        Assert.True(turns.Count == 3 && turns[1]?["content"]?.ToJsonString() == JsonNode.Parse(first)!.ToJsonString() &&
+            (string?)told?["type"] == "tool_result" && (string?)told?["tool_use_id"] == "t1" &&
+            (bool?)told?["is_error"] == true && ((string?)told?["content"])?.Contains(
+                "\n- /year: Value is \"string\" but should be \"integer\", not \"about 1925\"\n- /era: isn't allowed here\n") == true,
+            "Claude's answer goes back as it was, thinking and all, with what's wrong with it");
+    }
+
+    [Fact]
+    public async Task ClaudeGetsTwoCorrectionsAtMost()
+    {
+        var stub = new Stub((_, _) => Ok(
+            """{"stop_reason":"tool_use","usage":{"input_tokens":100,"output_tokens":10},"content":[{"type":"tool_use","id":"t","name":"answer","input":{"year":1700}}]}"""));
+        using var http = new HttpClient(stub);
+        var failed = await Assert.ThrowsAnyAsync<UnavailableException>(() =>
+            new HerrickAI(new() { Claude = Api() }, http).QueryAsync(new Prompt("When was it built?") { Schema = Built }));
+        var attempt = failed.Attempts.Single();
+        Assert.True(stub.Calls == 3 && attempt.Status.StartsWith("schema mismatch: /year: ", StringComparison.Ordinal) &&
+            attempt.Status.EndsWith(", not 1700", StringComparison.Ordinal) && attempt.Usage?.InputTokens == 300 &&
+            attempt.Usage?.OutputTokens == 30,
+            "After two corrections the answer is a mismatch that says what's wrong, and all three answers are counted");
     }
 
     [Fact]

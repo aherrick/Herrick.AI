@@ -44,7 +44,7 @@ internal sealed class TypedSchema
     public T Read<T>(string json)
     {
         // Validate the same strict contract supplied to providers.
-        if (!contract.Evaluate(JsonNode.Parse(json)).IsValid) throw new Miss("schema mismatch");
+        SchemaProblems.Check(contract, json);
         return JsonSerializer.Deserialize<T>(json, Options) ?? throw new JsonException("Response was null.");
     }
 }

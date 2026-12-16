@@ -76,7 +76,7 @@ public class JsonTests : OfflineTest
         });
         using var http = new HttpClient(stub);
         var result = await new HerrickAI(new() { OpenAI = Api(), Grok = Api() }, http).QueryAsync<House>("Describe a red house.");
-        Assert.True(result.Data.Color == "red" && result.Provider == "grok" && result.Attempts[0].Status == "schema mismatch" &&
+        Assert.True(result.Data.Color == "red" && result.Provider == "grok" && result.Attempts[0].Status == "schema mismatch: /color: Value is \"integer\" but should be \"string\", not 42" &&
             result.JsonRepair != null && result.Text.StartsWith("```") && stub.Calls == 2,
             "QueryAsync<T> generates a schema, validates output, repairs JSON and fails over");
     }
@@ -149,7 +149,7 @@ public class JsonTests : OfflineTest
         using var invalidHttp = new HttpClient(new Stub((_, _) => Ok(Answer("{}"))));
         var e = await Assert.ThrowsAnyAsync<UnavailableException>(() =>
             new HerrickAI(new() { OpenAI = Api(), Grok = Api() }, invalidHttp).QueryAsync<House>("Describe a house."));
-        Assert.True(e.Attempts.Count == 2 && e.Attempts.All(a => a.Status == "schema mismatch"),
+        Assert.True(e.Attempts.Count == 2 && e.Attempts.All(a => a.Status.StartsWith("schema mismatch: the answer: Required properties", StringComparison.Ordinal)),
             "Missing typed properties are rejected before a provider is accepted");
     }
 }

@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClaudeCode.Cli;
+using Json.Schema;
 
 namespace Herrick.AI.Providers;
 
@@ -22,35 +23,97 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
 
     // A schema is given as a tool that Claude is asked to call, and what it passes the tool is the answer. Claude's
     // strict JSON output, which would force the answer to match, refuses number ranges and big schemas, and Opus can't
-    // be made to call a tool. Either way, the answer is checked against the whole schema. A tool's input must be an
-    // object, so a schema of anything else still goes to the strict output.
+    // be made to call a tool. So, as Claude Code does with its own schema tool, an answer that doesn't match goes back
+    // to Claude with what's wrong, and Claude calls the tool again, up to twice more. A tool's input must be an object,
+    // so a schema of anything else still goes to the strict output.
     const string AnswerTool = "answer";
+    const int Corrections = 2;
 
-    public override async Task<object> BodyAsync(Call call, CancellationToken ct)
+    public override async Task<object> BodyAsync(Call call, CancellationToken ct) => (await RequestAsync(call, ct)).Body;
+
+    // The request, and its turns, which a correction adds to: Claude's answer, then what's wrong with it.
+    async Task<(object Body, List<object> Turns)> RequestAsync(Call call, CancellationToken ct)
     {
         var content = await call.PartsAsync(
             text => new { type = "text", text },
             image => new { type = "image", source = new { type = "base64", media_type = image.Mime, data = image.Data } }, ct);
         var limit = await MaxTokensAsync(call, ct);
-        var tool = call.Schema is JsonObject schema && schema["type"] is JsonValue type &&
-            type.TryGetValue(out string? kind) && kind == "object" ? schema : null;
+        var tool = Tool(call);
         var format = call.Schema is { } strict && tool == null ? new { type = "json_schema", schema = strict } : null;
         var instructions = tool == null ? call.Prompt.Instructions : string.Join("\n\n",
             new[] { call.Prompt.Instructions, $"Answer only by calling the {AnswerTool} tool." }.OfType<string>());
-        return new
+        List<object> turns = [new { role = "user", content }];
+        return (new
         {
             model = Model,
             // The tool and the instructions, which an app repeats in every prompt, are cached for 5 minutes from each
             // use. They cost a quarter more the first time and a tenth or less after. Too short to cache, they aren't.
             system = instructions == null ? null
                 : new[] { new { type = "text", text = instructions, cache_control = new { type = "ephemeral" } } },
-            messages = new[] { new { role = "user", content } },
+            messages = turns,
             max_tokens = limit,
             tools = tool == null ? null : new[] { new { name = AnswerTool, description = "Your answer.", input_schema = tool } },
+            // One call with the whole answer: split over two, the first alone wouldn't match, and a correction must
+            // answer every call.
+            tool_choice = tool == null ? null : new { type = "auto", disable_parallel_tool_use = true },
             output_config = Effort == null && format == null ? null : new { effort = Effort, format },
             stream = call.Streams ? true : (bool?)null
-        };
+        }, turns);
     }
+
+    static JsonObject? Tool(Call call) => call.Schema is JsonObject schema && schema["type"] is JsonValue type &&
+        type.TryGetValue(out string? kind) && kind == "object" ? schema : null;
+
+    public override async Task<Reply> SendAsync(Call call, CancellationToken ct)
+    {
+        var (body, turns) = await RequestAsync(call, ct);
+        if (Tool(call) == null || call.Prompt.Schema is not { } text)
+            return await call.PostAsync(Url(call), body, Parse, call.Streams ? NewStream() : null, ct, Headers(call.Key));
+        var schema = JsonSchema.FromText(text);
+        Usage? spent = null;
+        for (var correction = 0; ; correction++)
+        {
+            JsonNode? message = null;
+            Reply reply;
+            try { reply = await call.PostAsync(Url(call), body, doc => Parse(message = doc), null, ct, Headers(call.Key)); }
+            // A correction that fails still reports what the answers before it cost.
+            catch (Miss miss) when (spent != null)
+            {
+                throw new Miss(miss.Message, miss.RetryAt, miss.Limits, Sum(spent, miss.Usage), miss.Limited);
+            }
+            spent = Sum(spent, reply.Usage);
+            reply = reply with { Usage = spent };
+            if (correction == Corrections || Answer(message!) is not { } answer ||
+                SchemaProblems.Find(schema, answer["input"]) is not { Count: > 0 } problems) return reply;
+            // The answer goes back as Claude gave it, with the thinking before it, which Claude requires unchanged.
+            turns.Add(new { role = "assistant", content = message!["content"] });
+            turns.Add(new
+            {
+                role = "user",
+                content = new[] { new { type = "tool_result", tool_use_id = (string?)answer["id"], is_error = true,
+                    content = Correction(problems) } }
+            });
+        }
+    }
+
+    // What Claude is told about an answer that doesn't match: at most 20 problems, which is plenty to act on.
+    static string Correction(IReadOnlyList<string> problems) =>
+        $"That answer doesn't match the {AnswerTool} tool's schema:\n" +
+        string.Join("\n", problems.Take(20).Select(problem => "- " + problem)) +
+        (problems.Count > 20 ? $"\n- and {problems.Count - 20} more" : "") +
+        $"\nCall {AnswerTool} again with the whole answer, corrected.";
+
+    static Usage? Sum(Usage? a, Usage? b) => a == null ? b : b == null ? a
+        : new(Add(a.InputTokens, b.InputTokens), Add(a.OutputTokens, b.OutputTokens),
+            Add(a.CachedInputTokens, b.CachedInputTokens));
+
+    static long? Add(long? x, long? y) => x == null && y == null ? null : (x ?? 0) + (y ?? 0);
+
+    // The call Claude made to the answer tool, when it stopped to make one.
+    static JsonNode? Answer(JsonNode doc) => (string?)doc["stop_reason"] == "tool_use"
+        ? (doc["content"] as JsonArray)?.FirstOrDefault(block =>
+            (string?)block?["type"] == "tool_use" && (string?)block?["name"] == AnswerTool)
+        : null;
 
     // Claude's API takes no prompt without max_tokens, so each asks for as much as the model can write, and the
     // model answers at its own length.
@@ -111,8 +174,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
         // An answer given to the tool is what Claude passed it. Otherwise it's the text of a reply that finished.
         var text = (string?)doc["stop_reason"] switch
         {
-            "tool_use" => (doc["content"] as JsonArray)?.FirstOrDefault(block =>
-                (string?)block?["type"] == "tool_use" && (string?)block?["name"] == AnswerTool)?["input"]?.ToJsonString() ?? "",
+            "tool_use" => Answer(doc)?["input"]?.ToJsonString() ?? "",
             "end_turn" or "stop_sequence" => TextOf(doc["content"]),
             _ => ""
         };
