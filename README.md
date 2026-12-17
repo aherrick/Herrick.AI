@@ -47,19 +47,13 @@ Give each provider a `model`. Add `"cli": {}` to use its CLI on your plan, and a
 
 ### More than one account
 
-Make `cli` a list, one for each plan, tried in that order:
+Make `cli` a list, one for each plan, and give each one after the first a `home`, the folder its sign-in is in:
 
 ```jsonc
-"claude": {
-  "model": "claude-opus-5-5",
-  "cli": [
-    {},
-    { "home": "${USERPROFILE}\\.claude-2" }
-  ]
-}
+"claude": { "model": "claude-opus-5-5", "cli": [{}, { "home": "${USERPROFILE}\\.claude-2" }] }
 ```
 
-The first uses the CLI's usual sign-in. `home` is the folder another one is in. Sign in to it once with the CLI's own variable set to it, as in `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-2"; claude auth login`. That's `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, `GROK_HOME` for Grok and `COPILOT_HOME` for Copilot. Gemini's CLI has one sign-in per computer. Each one is its own connection, with its own allowance and dashboard row: `claude-cli`, then `claude-cli-2`. An `api` can be a list of keys the same way.
+Sign in there once: `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-2"; claude auth login`. Codex uses `CODEX_HOME`, Grok `GROK_HOME` and Copilot `COPILOT_HOME`. Gemini has one sign-in per computer. An `api` can be a list of keys too.
 
 ## How it chooses
 

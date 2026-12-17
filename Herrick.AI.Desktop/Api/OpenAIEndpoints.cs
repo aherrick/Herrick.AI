@@ -175,7 +175,7 @@ static class OpenAIEndpoints
         id = Id(result), @object = "chat.completion", created = Created(), model = result.Model,
         choices = new[] { new { index = 0, message = new { role = "assistant", content = text }, finish_reason = "stop" } },
         usage = Usage(result),
-        herrick = new { connection = result.Route.Id, model = result.Route.Model, attempts = result.Attempts }
+        herrick = new { connection = result.Route.Id, account = result.Route.Account, model = result.Route.Model, attempts = result.Attempts }
     };
 
     // A JSON answer is checked whole, so a streaming client receives it as one chunk.
@@ -233,7 +233,7 @@ static class OpenAIEndpoints
         }
         var result = answer.Result;
         await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId, choices = Choices(new { }, "stop"),
-            herrick = new { connection = result.Route.Id, model = result.Route.Model, attempts = result.Attempts } });
+            herrick = new { connection = result.Route.Id, account = result.Route.Account, model = result.Route.Model, attempts = result.Attempts } });
         if (withUsage)
             await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId,
                 choices = Array.Empty<object>(), usage = Usage(result) });

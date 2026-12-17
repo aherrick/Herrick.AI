@@ -265,12 +265,8 @@ public sealed class HerrickDesktop
     static Result Answer(string text, JsonNode herrick, Attempt[] attempts, string? model)
     {
         var last = attempts[^1];
-        var (provider, mode) = (last.Provider ?? "", last.Mode ?? "");
-        // A connection's id ends in its account after the first, as claude-cli-2 does.
-        var first = $"{provider}-{mode}-";
-        var account = last.Id.StartsWith(first, StringComparison.Ordinal) && int.TryParse(last.Id[first.Length..], out var n)
-            ? n : 1;
-        var route = new Route(provider, mode, (string?)herrick["model"] ?? last.Model ?? "", last.Effort) { Account = account };
+        var route = new Route(last.Provider ?? "", last.Mode ?? "", (string?)herrick["model"] ?? last.Model ?? "", last.Effort)
+            { Account = (int?)herrick["account"] ?? 1 };
         return new Result(text, route, model ?? last.Model ?? route.Model, attempts, _ => { });
     }
 

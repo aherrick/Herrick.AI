@@ -109,8 +109,13 @@ public class DesktopClientTests : OfflineTest
     [Fact]
     public async Task AnAnswerFromASecondPlanKeepsItsNumber()
     {
-        using var http = new HttpClient(new Stub((_, _) =>
-            Answer("hello", new Attempt("r1", "claude-cli-2", "ok", Provider: "claude", Mode: "cli", Model: "m"))));
+        using var http = new HttpClient(new Stub((_, _) => Json(HttpStatusCode.OK, new
+        {
+            id = "chatcmpl-r1", @object = "chat.completion", created = 0, model = "m",
+            choices = new[] { new { index = 0, message = new { role = "assistant", content = "hello" }, finish_reason = "stop" } },
+            herrick = new { connection = "claude-cli-2", account = 2, model = "m",
+                attempts = new[] { new Attempt("r1", "claude-cli-2", "ok", Provider: "claude", Mode: "cli", Model: "m") } }
+        })));
         var answer = await new HerrickDesktop("my-app", http: http).QueryAsync("hello");
         Assert.True(answer.Route is { Id: "claude-cli-2", Account: 2, Provider: "claude" },
             "The connection that answered keeps its number, and its provider");
