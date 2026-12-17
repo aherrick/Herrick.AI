@@ -218,11 +218,14 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         return Process.Start(start) ?? throw new Miss("CLI not found", Later);
     }
 
-    /// <summary>Runs a CLI to completion. A failed run is a miss; one that mentions a limit is marked limited.</summary>
+    /// <summary>
+    /// Runs a CLI to completion, with any variables the provider sets. A failed run is a miss; one that mentions a
+    /// limit is marked limited.
+    /// </summary>
     public async Task<(string Out, string Err)> RunAsync(string exe, IEnumerable<string> args, string stdin,
-        CancellationToken ct)
+        CancellationToken ct, IReadOnlyDictionary<string, string>? environment = null)
     {
-        using var process = Start(exe, args);
+        using var process = Start(exe, args, environment);
         try
         {
             var stdout = process.StandardOutput.ReadToEndAsync(ct);

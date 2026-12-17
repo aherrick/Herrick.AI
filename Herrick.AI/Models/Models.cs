@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace Herrick.AI;
 
 /// <summary>One configured connection: a provider's CLI or API, or a model server on this machine.</summary>
-/// <param name="Provider">The provider's name in the settings, such as "claude" or "ollama".</param>
+/// <param name="Provider">The provider, such as "claude" or "ollama".</param>
 /// <param name="Mode">"cli" for a CLI signed in to your plan, "api" for a cloud API, or "local" for a model server on this machine.</param>
 /// <param name="Model">The model it asks for.</param>
 /// <param name="Effort">The reasoning level it asks for, or null for the provider's default.</param>
@@ -22,8 +22,20 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
     bool AllowPayAsYouGo = false, string? CliPath = null, string? Endpoint = null, Price? Price = null,
     decimal? MonthlyBudget = null, int ReservePercent = 0, int BudgetResetsOn = 1)
 {
-    /// <summary>The provider and mode, such as "claude-cli", or just the provider for a local model, such as "ollama".</summary>
-    public string Id => Mode == "local" ? Provider : $"{Provider}-{Mode}";
+    /// <summary>
+    /// The connection's name in the settings: its provider's, such as "claude", or one of your own, such as "claudeWork"
+    /// for a second Claude account.
+    /// </summary>
+    public string Name { get; init; } = Provider;
+
+    /// <summary>The name and mode, such as "claude-cli" or "claudeWork-cli", or just the name for a local model, such as "ollama".</summary>
+    public string Id => Mode == "local" ? Name : $"{Name}-{Mode}";
+
+    /// <summary>
+    /// The folder a CLI keeps its sign-in in, for another account than the usual one, or null for the usual one. It may
+    /// hold ${NAME}.
+    /// </summary>
+    public string? Home { get; init; }
 
     /// <summary>True for an API, where any prompt may be charged. A plan is pay-as-you-go only on paid overage.</summary>
     public bool PayAsYouGo => Mode == "api";

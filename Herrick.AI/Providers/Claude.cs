@@ -221,7 +221,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
 
 /// <summary>
 /// Claude Code signed in to a Claude plan, through ClaudeCode.Cli. Each answer and each failure reports the plan's
-/// windows, so they need no separate check.
+/// windows, so they need no separate check. A home is Claude Code's config folder, which holds another account's sign-in.
 /// </summary>
 internal sealed class ClaudeCli(Route route) : Provider(route)
 {
@@ -237,7 +237,7 @@ internal sealed class ClaudeCli(Route route) : Provider(route)
         var client = new ClaudeClient(new ClaudeOptions
         {
             Model = Model, Effort = Effort is { } effort ? (ClaudeEffort?)effort : null,
-            CliPath = CliPath, Timeout = call.Timeout, SystemPrompt = call.Prompt.Instructions
+            CliPath = CliPath, Timeout = call.Timeout, SystemPrompt = call.Prompt.Instructions, ConfigDirectory = Home
         });
         var parts = call.Prompt.Parts.Select(p =>
             p.ImagePath is { } path ? ClaudeContent.Image(path) : ClaudeContent.Text(p.Value!));

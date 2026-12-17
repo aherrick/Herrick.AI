@@ -46,6 +46,11 @@
     //   "workspace": null   // the workspace to use, such as "wrkspc_01...", for a key that isn't scoped to one
     // }
   },
+  // "claudeWork": {              // a second Claude account, under a name of your own
+  //   "provider": "claude",
+  //   "model": "claude-opus-5-5",
+  //   "cli": { "home": "${USERPROFILE}\\.claude-work" }   // signed in once with CLAUDE_CONFIG_DIR set to this folder
+  // },
   "copilot": {
     "model": "claude-sonnet-5.5",   // any model your Copilot plan offers
     "effort": "low",
@@ -60,6 +65,14 @@
   //     "endpoint": "${HERRICK_AI_FOUNDRY_V1}",
   //     "monthlyBudget": null,   // the most it may spend a month, in dollars, such as 25
   //     "budgetResetsOn": null   // the day of the month the budget starts over, such as 14. null: the 1st
+  //   }
+  // },
+  // "openaiCompatible": {        // any other API that works like OpenAI's, such as OpenRouter, DeepSeek or Groq
+  //   "model": "deepseek/deepseek-chat",
+  //   "api": {
+  //     "key": "${HERRICK_AI_OPENROUTER_KEY}",
+  //     "endpoint": "https://openrouter.ai/api/v1",   // the API's base URL
+  //     "price": null            // per million tokens, as { "input": 1, "output": 2 }, for models Herrick.AI doesn't know
   //   }
   // }
 }

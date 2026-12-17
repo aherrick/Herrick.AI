@@ -34,15 +34,31 @@ Gemini answers first. If it fails or runs out, Ollama answers. Create one client
 | Provider | Answers with | Set up |
 | --- | --- | --- |
 | `gemini` | Antigravity CLI, or the Gemini API | `winget install Google.AntigravityCLI`, then `agy` |
-| `grok` | Grok CLI, or the xAI API | `winget install xAI.GrokBuild`, then `grok login` |
+| `grok` | Grok Build, or the xAI API | `winget install xAI.GrokBuild`, then `grok login` |
 | `openai` | Codex, or the OpenAI API | `winget install OpenAI.Codex`, then `codex login` |
 | `claude` | Claude Code, or the Claude API | `winget install Anthropic.ClaudeCode`, then `claude auth login` |
 | `copilot` | Copilot CLI | `winget install GitHub.Copilot`, then `copilot login` |
 | `azureFoundry` | Your Azure AI Foundry deployment | An API key and endpoint |
+| `openaiCompatible` | Any API that works like OpenAI's, such as OpenRouter, DeepSeek, Groq or Mistral | An API key and its base URL |
 | `foundryLocal` | A model on this computer | `winget install Microsoft.FoundryLocal`, then `foundry run <model>` |
 | `ollama` | A model on this computer | `winget install -e --id Ollama.Ollama`, then `ollama run <model>` |
 
 Give each provider a `model`. Add `"cli": {}` to use its CLI on your plan, and an `api` to use its API with your key. Foundry Local and Ollama need only the `model`, and cost nothing.
+
+### More than one account
+
+Give the second a name of your own, in letters and digits, and say which provider it is:
+
+```jsonc
+"claude": { "model": "claude-opus-5-5", "cli": {} },
+"claudeWork": {
+  "provider": "claude",
+  "model": "claude-opus-5-5",
+  "cli": { "home": "${USERPROFILE}\\.claude-work" }
+}
+```
+
+A CLI keeps its sign-in in a folder, and `home` names another. Sign in to it once with the CLI's own variable set to it, as in `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-work"; claude auth login`. That's `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, `GROK_HOME` for Grok and `COPILOT_HOME` for Copilot. Gemini's CLI has one sign-in per computer. An `api` needs no folder, only its own `key`. Each entry is its own connection, with its own allowance and its own row on the dashboard.
 
 ## How it chooses
 
@@ -74,10 +90,11 @@ Claude Code answers until a quarter of its plan is left, then Azure answers, up 
 
 | Setting | Where | Default | What it does |
 | --- | --- | --- | --- |
+| `provider` | Provider | Its name | Which provider an entry with a name of your own is, such as `"claude"`. |
 | `model` | Provider, `cli`, `api` | Required | The model to use. |
 | `effort` | Provider, `cli`, `api` | The provider's | A reasoning level, such as `low` or `high`. |
 | `key` | `api` | Required | The API key. `"${NAME}"` reads an environment variable. |
-| `endpoint` | `azureFoundry`'s `api`, `foundryLocal`, `ollama` | The usual one | The server's URL. |
+| `endpoint` | `api`, `foundryLocal`, `ollama` | The usual one | The URL of Azure Foundry, an OpenAI-compatible API or a local server. |
 | `workspace` | `claude`'s `api` | None | For a key that isn't scoped to a workspace. |
 | `allowPayAsYouGo` | Top, `cli`, `api` | `false`, or `true` on an `api` | Lets a plan use paid overage. `false` turns an `api` off. |
 | `reservePercent` | Top, `cli` | `0` | How much of each plan window to keep for yourself. |
@@ -85,6 +102,7 @@ Claude Code answers until a quarter of its plan is left, then Azure answers, up 
 | `budgetResetsOn` | `cli`, `api` | `1` | The day of the month the budget starts over. |
 | `price` | Provider, `cli`, `api` | Built in for some models | Dollars per million tokens: `{ "input": 2, "output": 10 }`. |
 | `cliPath` | `cli`, `foundryLocal` | On the PATH | The CLI to run. |
+| `home` | `cli` | The CLI's usual folder | The folder its sign-in is in, for another account. |
 | `fetchQuota` | Top | `true` | Check free allowances before sending. |
 | `timeoutSeconds` | Top | `300` | How long a connection gets to answer. |
 | `cooldownSeconds` | Top | `300` | How long a failed connection waits when it gave no reset time. |

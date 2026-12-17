@@ -126,7 +126,8 @@ internal sealed class OpenAIApi(Route route) : ResponsesApi(route, "https://api.
 
 /// <summary>
 /// Codex CLI signed in with ChatGPT. Each prompt runs a fresh, ephemeral exec. The app server reports the plan's
-/// windows and credits without inference, so that check is free.
+/// windows and credits without inference, so that check is free. A home is Codex's own folder, CODEX_HOME, which holds
+/// another account's sign-in.
 /// </summary>
 internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
 {
@@ -156,7 +157,8 @@ internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
     public override async Task<Reply> SendAsync(Call call, CancellationToken ct)
     {
         // An API-key login would bill the API instead of the ChatGPT plan.
-        var (loginOut, loginErr) = await call.RunAsync(Exe, ["login", "status"], "", ct);
+        var home = HomeIn("CODEX_HOME");
+        var (loginOut, loginErr) = await call.RunAsync(Exe, ["login", "status"], "", ct, home);
         var login = loginOut + loginErr;
         if (!login.Contains("Logged in using ChatGPT", StringComparison.OrdinalIgnoreCase) &&
             !login.Contains("Logged in with ChatGPT", StringComparison.OrdinalIgnoreCase))
@@ -187,7 +189,7 @@ internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
             args.AddRange(["--image", Path.GetFullPath(file)]);
         }
         args.Add("-");
-        var (output, _) = await call.RunAsync(Exe, args, prompt.ToString(), ct);
+        var (output, _) = await call.RunAsync(Exe, args, prompt.ToString(), ct, home);
         var u = Call.JsonLines(output).LastOrDefault(e => (string?)e["type"] == "turn.completed")?["usage"];
         var text = File.Exists(answer) ? await File.ReadAllTextAsync(answer, ct) : "";
         return new(text, Usage: u == null ? null : new(
@@ -196,8 +198,8 @@ internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
 
     public async Task<Quota?> ReadQuotaAsync(Call call, CancellationToken ct)
     {
-        await using var server = new StdioSession(call.Start(Exe, ["app-server", "--listen", "stdio://"]),
-            "Codex app server", call.Later);
+        await using var server = new StdioSession(call.Start(Exe, ["app-server", "--listen", "stdio://"],
+            HomeIn("CODEX_HOME")), "Codex app server", call.Later);
         await server.SendAsync(new { id = 1, method = "initialize", @params = new
             { clientInfo = new { name = "herrick-ai", title = "Herrick.AI", version = "1.0.0" } } }, ct);
         await server.ReceiveAsync(1, ct);

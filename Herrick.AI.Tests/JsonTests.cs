@@ -85,6 +85,7 @@ public class JsonTests : OfflineTest
     [InlineData("gemini")]
     [InlineData("claude")]
     [InlineData("azureFoundry")]
+    [InlineData("openaiCompatible")]
     [InlineData("ollama")]
     [InlineData("foundryLocal")]
     public async Task EachApiGetsTheTypesSchema(string name)
@@ -96,7 +97,7 @@ public class JsonTests : OfflineTest
             {
                 "gemini" => sent["generationConfig"]?["responseJsonSchema"],
                 "claude" => sent["tools"]?[0]?["input_schema"],
-                "azureFoundry" => sent["response_format"]?["json_schema"]?["schema"],
+                "azureFoundry" or "openaiCompatible" => sent["response_format"]?["json_schema"]?["schema"],
                 "ollama" => sent["format"],
                 _ => JsonNode.Parse(sent["messages"]![0]!["content"]!.ToString()
                     .Replace("Return only JSON matching this schema. ", ""))
@@ -116,6 +117,7 @@ public class JsonTests : OfflineTest
             "gemini" => new Settings { Gemini = Api() },
             "claude" => new Settings { Claude = Api() },
             "azureFoundry" => new Settings { AzureFoundry = Api(endpoint: Var(Url)) },
+            "openaiCompatible" => new Settings { OpenAICompatible = Api(endpoint: "https://stub.invalid/v1") },
             "ollama" => new Settings { Ollama = new("local-model") },
             _ => new Settings { FoundryLocal = new("local-model", Endpoint: "http://127.0.0.1:54321") }
         };

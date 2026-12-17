@@ -8,7 +8,7 @@ namespace Herrick.AI.Providers;
 /// The GitHub Copilot CLI signed in to a Copilot plan. Each prompt runs over ACP in a fresh session with no tools, so
 /// its answer streams as it is written, images included. Copilot runs in a temporary home of its own, with only your
 /// sign-in copied in, so prompts stay out of your Copilot sessions, plugins and memories. Its headless server reads
-/// the plan's monthly allowance for free.
+/// the plan's monthly allowance for free. A home is the Copilot folder that holds another account's sign-in.
 /// </summary>
 internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
 {
@@ -20,11 +20,11 @@ internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
     public override Task<Reply> SendAsync(Call call, CancellationToken ct) => Acp.QueryAsync(call, new(Exe,
         ["--acp", "--stdio", "--no-auto-update", "--no-custom-instructions", "--disable-builtin-mcps",
          "--available-tools="],
-        Model, ThoughtLevel: Effort, Streams: true, Environment: Home(call)), ct);
+        Model, ThoughtLevel: Effort, Streams: true, Environment: Isolated(call)), ct);
 
     public async Task<Quota?> ReadQuotaAsync(Call call, CancellationToken ct)
     {
-        using var process = call.Start(Exe, ["--headless", "--no-auto-update", "--stdio"], Home(call));
+        using var process = call.Start(Exe, ["--headless", "--no-auto-update", "--stdio"], Isolated(call));
         // Drain stderr so the server cannot stall on a full pipe.
         var stderr = process.StandardError.ReadToEndAsync(ct);
         try
@@ -56,12 +56,13 @@ internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
 
     /// <summary>
     /// A temporary Copilot home in the call's folder, deleted with it. It holds a copy of Copilot's own record of who
-    /// is signed in, whose token stays in the system's credential store, and turns memories and plugins off.
+    /// is signed in, from the route's home or else your own, whose token stays in the system's credential store, and
+    /// turns memories and plugins off.
     /// </summary>
-    static Dictionary<string, string> Home(Call call)
+    Dictionary<string, string> Isolated(Call call)
     {
-        var mine = Environment.GetEnvironmentVariable("COPILOT_HOME") is { Length: > 0 } set ? set
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot");
+        var mine = Home ?? (Environment.GetEnvironmentVariable("COPILOT_HOME") is { Length: > 0 } set ? set
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot"));
         var record = Path.Combine(mine, "config.json");
         var signedIn = File.Exists(record) && File.ReadAllText(record).Contains("loggedInUsers", StringComparison.Ordinal);
         if (!signedIn && Tokens.All(name => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))))

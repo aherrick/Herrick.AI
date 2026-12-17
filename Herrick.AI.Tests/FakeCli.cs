@@ -13,6 +13,8 @@ static class FakeCli
 {
     public const string Fixture = "HERRICK_AI_FIXTURE";
     public const string On = "offline-test";
+    /// <summary>When set to a file, each run writes down its arguments and the sign-in folders it was given.</summary>
+    public const string HomeTrace = "HERRICK_AI_HOME_TRACE";
 
     /// <summary>The test program, which the tests set as each connection's CLI.</summary>
     public static readonly string Exe = Path.Combine(AppContext.BaseDirectory,
@@ -22,6 +24,12 @@ static class FakeCli
     public static async Task<int> RunAsync(string[] args)
     {
         if (args.Length == 0) return 3;
+        if (Environment.GetEnvironmentVariable(HomeTrace) is { Length: > 0 } homes)
+            await File.AppendAllTextAsync(homes, JsonSerializer.Serialize(new
+            {
+                args = string.Join(' ', args), claude = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR"),
+                codex = Environment.GetEnvironmentVariable("CODEX_HOME"), grok = Environment.GetEnvironmentVariable("GROK_HOME")
+            }) + "\n");
         if (args.Contains("--acp")) return await CopilotAsync(args);
         if (args.Contains("--headless")) return await CopilotQuotaAsync(args);
         if (args.Contains("acp") || args.Contains("agent") && args.Contains("stdio")) return await AcpAsync(args);

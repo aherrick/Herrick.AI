@@ -17,6 +17,12 @@ public sealed record BatchRequest(string Id, string Prompt, IReadOnlyList<string
 /// <param name="Schema">The JSON schema of a typed batch.</param>
 public sealed record BatchJob(string Provider, string Id, string Model, IReadOnlyList<string> RequestIds, string? Schema = null)
 {
+    /// <summary>
+    /// The connection that took it, by its name in the settings, such as "openai", or "openaiWork" for a second account.
+    /// Its results are read with the same key.
+    /// </summary>
+    public string Name { get; init; } = Provider;
+
     /// <summary>True when no batch API took it, so its prompts ran one at a time.</summary>
     public bool IsIndividual => Provider == "individual";
 }

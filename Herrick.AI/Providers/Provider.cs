@@ -16,6 +16,11 @@ internal abstract class Provider(Route route)
     protected string? CliPath => Variables.Expand(Route.CliPath) is { Length: > 0 } path ? path : null;
     /// <summary>The endpoint in the settings, with any ${NAME} filled in, or null for the usual one.</summary>
     protected string? Endpoint => Variables.Expand(Route.Endpoint) is { Length: > 0 } url ? url : null;
+    /// <summary>The folder the CLI keeps its sign-in in, with any ${NAME} filled in, or null for the usual one.</summary>
+    protected string? Home => Variables.Expand(Route.Home) is { Length: > 0 } home ? home : null;
+
+    /// <summary>The CLI's own variable for its folder, set to the route's home, or nothing for the usual folder.</summary>
+    protected Dictionary<string, string>? HomeIn(string variable) => Home is { } home ? new() { [variable] = home } : null;
 
     public abstract Task<Reply> SendAsync(Call call, CancellationToken ct);
 
@@ -32,9 +37,12 @@ internal abstract class Provider(Route route)
         ("grok", "cli") => new GrokCli(route),
         ("copilot", "cli") => new CopilotCli(route),
         ("azureFoundry", "api") => new AzureFoundryApi(route),
+        ("openaiCompatible", "api") => new OpenAICompatibleApi(route),
         ("ollama", "local") => new OllamaServer(route),
         ("foundryLocal", "local") => new FoundryLocalServer(route),
-        _ => throw new ArgumentException($"{route.Provider} has no {route.Mode} connection.")
+        _ => throw new ArgumentException(route.Name == route.Provider
+            ? $"{route.Provider} has no {route.Mode} connection."
+            : $"{route.Name} is {route.Provider}, which has no {route.Mode} connection.")
     };
 }
 

@@ -54,6 +54,30 @@ public class SettingsTests : OfflineTest
     }
 
     [Fact]
+    public async Task AnEntryWithANameOfItsOwnIsAnotherConnection()
+    {
+        var settings = Settings.Load(Write("""
+            {
+              "Claude": { "model": "a", "cli": {} },
+              "claudeWork": { "provider": "claude", "model": "b", "cli": { "home": "${WORK_HOME}" } },
+              "openrouter": { "provider": "openaiCompatible", "model": "c",
+                "api": { "key": "${KEY}", "endpoint": "https://x.invalid/v1" } },
+              "deepseek": { "provider": "OpenAICompatible", "model": "d",
+                "api": { "key": "${KEY}", "endpoint": "https://y.invalid/v1" } },
+              "ollamaBig": { "provider": "ollama", "model": "e" }
+            }
+            """));
+        var seen = new List<Route>();
+        var attempts = await Skips(new(settings) { CanUse = r => { seen.Add(r); return false; } });
+        Assert.True(attempts.Select(a => $"{a.Id} {a.Provider}").SequenceEqual(["claude-cli claude",
+                "claudeWork-cli claude", "ollamaBig ollama", "openrouter-api openaiCompatible", "deepseek-api openaiCompatible"]),
+            "A name of your own is another connection of its provider, in file order, and a provider's own name in any case is it");
+        Assert.True(seen[1] is { Name: "claudeWork", Provider: "claude", Model: "b", Home: "${WORK_HOME}" } &&
+            seen[0].Home == null && settings.Claude?.Model == "a" && settings.Ollama == null,
+            "A cli's home is kept for when it runs, and a provider's own entry is still read by name in code");
+    }
+
+    [Fact]
     public async Task SharedSettingsOverridesAndSafeDefaults()
     {
         var settings = Settings.Load(Write("""
@@ -174,6 +198,17 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"unknown":{"model":"a","cli":{}}}""", "Reject unknown provider")]
     [InlineData("""{"azureFoundry":{"model":"a","cli":{}}}""", "Reject a Foundry CLI")]
     [InlineData("""{"azureFoundry":{"model":"a","api":{"key":"${KEY}"}}}""", "Require Foundry endpoint")]
+    [InlineData("""{"openaiCompatible":{"model":"a","cli":{}}}""", "Reject an OpenAI-compatible CLI")]
+    [InlineData("""{"work":{"provider":"cursor","model":"a","cli":{}}}""", "Reject a provider Herrick.AI doesn't know")]
+    [InlineData("""{"work":{"provider":true,"model":"a","cli":{}}}""", "Reject a provider that isn't a name")]
+    [InlineData("""{"claude":{"provider":"grok","model":"a","cli":{}}}""", "Reject a provider's name for another provider")]
+    [InlineData("""{"claude":{"model":"a","cli":{}},"Claude":{"model":"b","cli":{}}}""", "Reject a provider twice in any case")]
+    [InlineData("""{"claudeWork":{"provider":"claude","model":"a","cli":{}},"CLAUDEWORK":{"provider":"claude","model":"b","cli":{}}}""", "Reject a name twice in any case")]
+    [InlineData("""{"claude":{"model":"a","cli":{}},"claude-cli":{"provider":"ollama","model":"b"}}""", "Reject a name that could be another connection's id")]
+    [InlineData("""{"work":{"provider":"copilot","model":"a","api":{"key":"${KEY}"}}}""", "Reject an API its provider doesn't have")]
+    [InlineData("""{"gemini":{"model":"a","cli":{"home":"x"}}}""", "Reject a home for Gemini's CLI, which has one sign-in")]
+    [InlineData("""{"claude":{"model":"a","api":{"key":"${KEY}","home":"x"}}}""", "Reject a home on an API")]
+    [InlineData("""{"openaiCompatible":{"model":"a","api":{"key":"${KEY}"}}}""", "Require an OpenAI-compatible endpoint")]
     [InlineData("""{"openai":{"model":"a","api":{}}}""", "Require an API key")]
     [InlineData("""{"openai":{"model":"a","api":{"key":" "}}}""", "Reject a blank API key")]
     [InlineData("""{"gemini":{"model":"a"}}""", "Require a cli or api")]

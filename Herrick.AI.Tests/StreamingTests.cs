@@ -83,6 +83,7 @@ public class StreamingTests : OfflineTest
     [InlineData("claude")]
     [InlineData("gemini")]
     [InlineData("azureFoundry")]
+    [InlineData("openaiCompatible")]
     [InlineData("ollama")]
     public async Task EachApiStreamsItsAnswer(string provider)
     {
@@ -104,7 +105,7 @@ public class StreamingTests : OfflineTest
                 new { candidates = new[] { new { content = new { parts = new[] { new { text = "hel" } } } } } },
                 new { candidates = new[] { new { content = new { parts = new[] { new { text = "lo" } } }, finishReason = "STOP" } },
                     usageMetadata = new { promptTokenCount = 10, candidatesTokenCount = 4 }, modelVersion = "reported" }),
-            "azureFoundry" => Events(
+            "azureFoundry" or "openaiCompatible" => Events(
                 new { choices = Array.Empty<object>(), prompt_filter_results = Array.Empty<object>() },
                 new { model = "reported", choices = new[] { new { index = 0, delta = new { role = "assistant", content = "" }, finish_reason = (string?)null } } },
                 new { model = "reported", choices = new[] { new { index = 0, delta = new { content = "hel" }, finish_reason = (string?)null } } },
@@ -128,6 +129,7 @@ public class StreamingTests : OfflineTest
             "claude" => new Settings { Claude = Api() },
             "gemini" => new Settings { Gemini = Api() },
             "azureFoundry" => new Settings { AzureFoundry = Api(endpoint: Var(Url)) },
+            "openaiCompatible" => new Settings { OpenAICompatible = Api(endpoint: "https://stub.invalid/v1") },
             _ => new Settings { Ollama = new("test-model") }
         };
         var (pieces, result) = await ReadAsync(new HerrickAI(settings, http).StreamAsync("Say hello."));
@@ -136,7 +138,8 @@ public class StreamingTests : OfflineTest
         Assert.True(provider switch
         {
             "gemini" => url!.EndsWith(":streamGenerateContent?alt=sse"),
-            "azureFoundry" => (bool?)sent!["stream"] == true && (bool?)sent["stream_options"]?["include_usage"] == true,
+            "azureFoundry" or "openaiCompatible" =>
+                (bool?)sent!["stream"] == true && (bool?)sent["stream_options"]?["include_usage"] == true,
             _ => (bool?)sent!["stream"] == true
         }, provider + " is asked for a stream");
     }

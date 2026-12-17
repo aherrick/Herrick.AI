@@ -157,7 +157,8 @@ public sealed class HerrickDesktop
             // An older Desktop doesn't say which day a budget starts over, which was always the 1st.
             return connections.Select(c => new Availability(
                 new Route(c.Provider, c.Mode, c.Model, c.Effort, c.AllowPayAsYouGo, Price: c.Price,
-                    MonthlyBudget: c.MonthlyBudget, ReservePercent: c.ReservePercent, BudgetResetsOn: c.BudgetResetsOn ?? 1),
+                    MonthlyBudget: c.MonthlyBudget, ReservePercent: c.ReservePercent, BudgetResetsOn: c.BudgetResetsOn ?? 1)
+                    { Name = c.Name ?? c.Provider },
                 c.Status, c.RetryAt, c.Limits ?? [], c.CheckedAt, c.MonthlyBudget == null ? null : c.SpentThisMonth,
                 c.MonthlyBudget == null ? null : c.BudgetResetsAt)).ToArray();
         }
@@ -174,7 +175,7 @@ public sealed class HerrickDesktop
     sealed record Reading(string Provider, string Mode, string Model, string? Effort, bool AllowPayAsYouGo,
         int ReservePercent, Price? Price, decimal? MonthlyBudget, string Status, DateTimeOffset? RetryAt,
         DateTimeOffset? CheckedAt, IReadOnlyList<Limit>? Limits, decimal? SpentThisMonth, int? BudgetResetsOn,
-        DateTimeOffset? BudgetResetsAt);
+        DateTimeOffset? BudgetResetsAt, string? Name = null);
 
     // With a stream, the Desktop sends the answer as it is written, and its text goes to the stream.
     async Task<Result> SendAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)
@@ -264,7 +265,11 @@ public sealed class HerrickDesktop
     static Result Answer(string text, JsonNode herrick, Attempt[] attempts, string? model)
     {
         var last = attempts[^1];
-        var route = new Route(last.Provider ?? "", last.Mode ?? "", (string?)herrick["model"] ?? last.Model ?? "", last.Effort);
+        var (provider, mode) = (last.Provider ?? "", last.Mode ?? "");
+        // The connection's id is its name, then its mode unless it's a local model: claudeWork-cli, or ollama.
+        var name = mode == "local" ? last.Id : last.Id.EndsWith("-" + mode, StringComparison.Ordinal)
+            ? last.Id[..^(mode.Length + 1)] : provider;
+        var route = new Route(provider, mode, (string?)herrick["model"] ?? last.Model ?? "", last.Effort) { Name = name };
         return new Result(text, route, model ?? last.Model ?? route.Model, attempts, _ => { });
     }
 

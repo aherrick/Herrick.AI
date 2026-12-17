@@ -3,7 +3,34 @@ using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Providers;
 
-/// <summary>The chat completions protocol, shared by Azure Foundry and Foundry Local.</summary>
+/// <summary>
+/// A cloud API that speaks chat completions with a key: Azure Foundry, and any other OpenAI-compatible API. Each says
+/// where it is and how it takes the key.
+/// </summary>
+internal abstract class ChatCompletionsApi(Route route) : ApiProvider(route)
+{
+    public override async Task<object> BodyAsync(Call call, CancellationToken ct)
+    {
+        var content = await call.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct);
+        return new
+        {
+            model = Model,
+            messages = ChatCompletions.Messages(call.Prompt.Instructions, content),
+            reasoning_effort = Effort,
+            response_format = call.Schema is not { } schema ? null : new
+            {
+                type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
+            },
+            stream = call.Streams ? true : (bool?)null,
+            stream_options = call.Streams ? new { include_usage = true } : null
+        };
+    }
+
+    public override Reply Parse(JsonNode doc) => ChatCompletions.Parse(doc, Model);
+    protected override Streamed NewStream() => new ChatCompletions.Chunks();
+}
+
+/// <summary>The chat completions protocol, shared by Azure Foundry, OpenAI-compatible APIs and Foundry Local.</summary>
 internal static class ChatCompletions
 {
     /// <summary>

@@ -164,6 +164,31 @@ public class RoutingTests : OfflineTest
     }
 
     [Fact]
+    public async Task AnOpenAICompatibleApiIsReachedAtItsBaseUrlWithItsKey()
+    {
+        var sent = new List<string>();
+        using var http = new HttpClient(new Stub((req, _) =>
+        {
+            sent.Add($"{req.RequestUri!.AbsoluteUri} {req.Headers.Authorization}");
+            return Ok("""{"model":"reported","choices":[{"finish_reason":"stop","message":{"content":"hello"}}],"usage":{"prompt_tokens":10,"completion_tokens":4}}""");
+        }));
+        foreach (var endpoint in new[] { "https://stub.invalid/api/v1", "https://stub.invalid/api/v1/",
+            "https://stub.invalid/api/v1/chat/completions" })
+        {
+            var reply = await new HerrickAI(new() { OpenAICompatible = Api(endpoint: endpoint) }, http).QueryAsync("hi");
+            Assert.True(reply is { Text: "hello", Model: "reported", Usage: { InputTokens: 10, OutputTokens: 4 } } &&
+                reply.Route.Id == "openaiCompatible-api", "An OpenAI-compatible API answers, with its model and tokens");
+        }
+        Assert.True(sent.Count == 3 && sent.All(line => line == "https://stub.invalid/api/v1/chat/completions Bearer offline"),
+            "The base URL, with or without its last slash, or the whole URL, gets the key as a bearer token");
+
+        var plain = await Assert.ThrowsAsync<UnavailableException>(() =>
+            new HerrickAI(new() { OpenAICompatible = Api(endpoint: "http://stub.invalid/v1") }, http).QueryAsync("hi"));
+        Assert.True(plain.Attempts is [{ Status: "expected an HTTPS endpoint" }] && sent.Count == 3,
+            "A key never goes over plain HTTP");
+    }
+
+    [Fact]
     public async Task EachCliAnswersFromAFreshRun()
     {
         var image = Path.Combine(Folder, "photo 1.png");
