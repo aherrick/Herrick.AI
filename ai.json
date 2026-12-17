@@ -41,16 +41,15 @@
     "model": "claude-opus-5-5",
     "effort": "low",
     "cli": { "reservePercent": 25 }   // stops with 25% of a window left, which stays yours
+    // "cli": [                       // or one for each Claude plan you have, tried in this order
+    //   { "reservePercent": 25 },
+    //   { "home": "${USERPROFILE}\\.claude-2" }   // signed in once with CLAUDE_CONFIG_DIR set to this folder
+    // ]
     // "api": {
     //   "key": "${HERRICK_AI_CLAUDE_KEY}",
     //   "workspace": null   // the workspace to use, such as "wrkspc_01...", for a key that isn't scoped to one
     // }
   },
-  // "claudeWork": {              // a second Claude account, under a name of your own
-  //   "provider": "claude",
-  //   "model": "claude-opus-5-5",
-  //   "cli": { "home": "${USERPROFILE}\\.claude-work" }   // signed in once with CLAUDE_CONFIG_DIR set to this folder
-  // },
   "copilot": {
     "model": "claude-sonnet-5.5",   // any model your Copilot plan offers
     "effort": "low",

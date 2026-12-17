@@ -40,9 +40,7 @@ internal abstract class Provider(Route route)
         ("openaiCompatible", "api") => new OpenAICompatibleApi(route),
         ("ollama", "local") => new OllamaServer(route),
         ("foundryLocal", "local") => new FoundryLocalServer(route),
-        _ => throw new ArgumentException(route.Name == route.Provider
-            ? $"{route.Provider} has no {route.Mode} connection."
-            : $"{route.Name} is {route.Provider}, which has no {route.Mode} connection.")
+        _ => throw new ArgumentException($"{route.Provider} has no {route.Mode} connection.")
     };
 }
 

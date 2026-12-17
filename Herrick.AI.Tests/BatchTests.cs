@@ -17,17 +17,14 @@ public class BatchTests : OfflineTest
             return Ok("""{"id":"batch_1","status":"in_progress"}""");
         }));
         var client = new HerrickAI(Settings.Parse("""
-            {
-              "openai": { "model": "m", "api": { "key": "personal-key" } },
-              "openaiWork": { "provider": "openai", "model": "m", "api": { "key": "work-key" } }
-            }
+            { "openai": { "model": "m", "api": [{ "key": "first-key" }, { "key": "second-key" }] } }
             """), http);
-        var work = JsonSerializer.Deserialize<BatchJob>(JsonSerializer.Serialize(
-            new BatchJob("openai", "batch_1", "m", ["a"]) { Name = "openaiWork" }))!;
+        var second = JsonSerializer.Deserialize<BatchJob>(JsonSerializer.Serialize(
+            new BatchJob("openai", "batch_1", "m", ["a"]) { Account = 2 }))!;
         var saved = JsonSerializer.Deserialize<BatchJob>("""{"Provider":"openai","Id":"batch_1","Model":"m","RequestIds":["a"]}""")!;
-        Assert.True(!(await client.GetBatchStatusAsync(work)).IsCompleted &&
-            !(await client.GetBatchStatusAsync(saved)).IsCompleted && keys.SequenceEqual(["work-key", "personal-key"]),
-            "A saved batch keeps the name of the connection that took it, and one saved before names had its provider's");
+        Assert.True(!(await client.GetBatchStatusAsync(second)).IsCompleted &&
+            !(await client.GetBatchStatusAsync(saved)).IsCompleted && keys.SequenceEqual(["second-key", "first-key"]),
+            "A saved batch keeps which of the provider's apis took it, and one saved before that is read with the first");
     }
 
     async Task<BatchRequest[]> Requests()

@@ -10,7 +10,7 @@ public class BudgetTests : OfflineTest
 {
     /// <summary>An API connection with a monthly budget, and the price it needs to count what it spends.</summary>
     static ProviderSettings Budgeted(decimal budget) => new("test-model", "low",
-        Api: new(Var(Key), AllowPayAsYouGo: true, MonthlyBudget: budget), Price: new(Input: 2, Output: 10));
+        Api: [new(Var(Key), AllowPayAsYouGo: true, MonthlyBudget: budget)], Price: new(Input: 2, Output: 10));
 
     static Stub Never() => new((_, _) => throw new Exception("Unexpected request"));
 
@@ -27,7 +27,7 @@ public class BudgetTests : OfflineTest
         var api = await new HerrickAI(new() { OpenAI = Api() with { Price = price } }, http).QueryAsync("hello");
         Assert.True(api.Usage is { CostUsd: Cost, ApiEquivalentUsd: null }, "What a pay-as-you-go answer cost");
         // The same at gpt-6.1-sol's list price, which is built in: $2, $0.10 cached and $10.
-        var known = await new HerrickAI(new() { OpenAI = new("gpt-6.1-sol", "low", Api: new(Var(Key), AllowPayAsYouGo: true)) }, http)
+        var known = await new HerrickAI(new() { OpenAI = new("gpt-6.1-sol", "low", Api: [new(Var(Key), AllowPayAsYouGo: true)]) }, http)
             .QueryAsync("hello");
         Assert.True(known.Usage is { CostUsd: 0.00324m }, "A well-known model's list price needs no settings");
         // Grok's CLI reports 10 tokens in, and 5 out with 2 more spent thinking: 10 × $2 + 7 × $10, per million tokens.
@@ -96,7 +96,7 @@ public class BudgetTests : OfflineTest
             Time = new DateTimeOffset(2026, 12, 16, 15, 0, 0, behind)
         };
         var budgeted = Budgeted(5);
-        var settings = new Settings { OpenAI = budgeted with { Api = budgeted.Api! with { BudgetResetsOn = 14 } } };
+        var settings = new Settings { OpenAI = budgeted with { Api = [budgeted.Api![0] with { BudgetResetsOn = 14 }] } };
         var client = new HerrickAI(settings, http) { Clock = clock, SpentThisMonth = _ => 5 };
         var renews = new DateTimeOffset(2027, 1, 14, 0, 0, 0, behind);
         var e = await Assert.ThrowsAnyAsync<UnavailableException>(() => client.QueryAsync("hello"));
@@ -124,7 +124,7 @@ public class BudgetTests : OfflineTest
         DateTimeOffset At(string local) => new(DateTime.Parse(local, System.Globalization.CultureInfo.InvariantCulture), behind);
         var clock = new Clock { Zone = TimeZoneInfo.CreateCustomTimeZone("Test", behind, "Test", "Test"), Time = At(now) };
         var budgeted = Budgeted(5);
-        var settings = new Settings { OpenAI = budgeted with { Api = budgeted.Api! with { BudgetResetsOn = day } } };
+        var settings = new Settings { OpenAI = budgeted with { Api = [budgeted.Api![0] with { BudgetResetsOn = day }] } };
         var availability = (await new HerrickAI(settings, new HttpClient(Never())) { Clock = clock, SpentThisMonth = _ => 0 }
             .GetAvailabilityAsync()).Single();
         Assert.True(availability.Route.BudgetMonthStart(clock) == At(start) && availability.BudgetResetsAt == At(end),

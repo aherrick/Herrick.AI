@@ -54,27 +54,31 @@ public class SettingsTests : OfflineTest
     }
 
     [Fact]
-    public async Task AnEntryWithANameOfItsOwnIsAnotherConnection()
+    public async Task EachCliOrApiInAListIsItsOwnConnection()
     {
         var settings = Settings.Load(Write("""
             {
-              "Claude": { "model": "a", "cli": {} },
-              "claudeWork": { "provider": "claude", "model": "b", "cli": { "home": "${WORK_HOME}" } },
-              "openrouter": { "provider": "openaiCompatible", "model": "c",
-                "api": { "key": "${KEY}", "endpoint": "https://x.invalid/v1" } },
-              "deepseek": { "provider": "OpenAICompatible", "model": "d",
-                "api": { "key": "${KEY}", "endpoint": "https://y.invalid/v1" } },
-              "ollamaBig": { "provider": "ollama", "model": "e" }
+              "claude": {
+                "model": "a",
+                "cli": [{}, { "home": "${SECOND_HOME}", "model": "b" }],
+                "api": [{ "key": "${KEY}" }, { "key": "${KEY_2}" }]
+              },
+              "openaiCompatible": { "model": "c", "api": [
+                { "key": "${KEY}", "endpoint": "https://x.invalid/v1" },
+                { "key": "${KEY_2}", "endpoint": "https://y.invalid/v1", "model": "d" }
+              ] },
+              "ollama": { "model": "e" }
             }
             """));
         var seen = new List<Route>();
         var attempts = await Skips(new(settings) { CanUse = r => { seen.Add(r); return false; } });
-        Assert.True(attempts.Select(a => $"{a.Id} {a.Provider}").SequenceEqual(["claude-cli claude",
-                "claudeWork-cli claude", "ollamaBig ollama", "openrouter-api openaiCompatible", "deepseek-api openaiCompatible"]),
-            "A name of your own is another connection of its provider, in file order, and a provider's own name in any case is it");
-        Assert.True(seen[1] is { Name: "claudeWork", Provider: "claude", Model: "b", Home: "${WORK_HOME}" } &&
-            seen[0].Home == null && settings.Claude?.Model == "a" && settings.Ollama == null,
-            "A cli's home is kept for when it runs, and a provider's own entry is still read by name in code");
+        Assert.True(attempts.Select(a => $"{a.Id} {a.Model}").SequenceEqual(["claude-cli a", "claude-cli-2 b", "ollama e",
+                "claude-api a", "claude-api-2 a", "openaiCompatible-api c", "openaiCompatible-api-2 d"]),
+            "Each cli and api in a list is its own connection, numbered after the first, in file order");
+        Assert.True(seen[1] is { Provider: "claude", Account: 2, Home: "${SECOND_HOME}" } &&
+            seen[0] is { Account: 1, Home: null } &&
+            settings.Claude?.Cli?.Count == 2,
+            "A cli's home is kept for when it runs");
     }
 
     [Fact]
@@ -199,14 +203,15 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"azureFoundry":{"model":"a","cli":{}}}""", "Reject a Foundry CLI")]
     [InlineData("""{"azureFoundry":{"model":"a","api":{"key":"${KEY}"}}}""", "Require Foundry endpoint")]
     [InlineData("""{"openaiCompatible":{"model":"a","cli":{}}}""", "Reject an OpenAI-compatible CLI")]
-    [InlineData("""{"work":{"provider":"cursor","model":"a","cli":{}}}""", "Reject a provider Herrick.AI doesn't know")]
-    [InlineData("""{"work":{"provider":true,"model":"a","cli":{}}}""", "Reject a provider that isn't a name")]
-    [InlineData("""{"claude":{"provider":"grok","model":"a","cli":{}}}""", "Reject a provider's name for another provider")]
     [InlineData("""{"claude":{"model":"a","cli":{}},"Claude":{"model":"b","cli":{}}}""", "Reject a provider twice in any case")]
-    [InlineData("""{"claudeWork":{"provider":"claude","model":"a","cli":{}},"CLAUDEWORK":{"provider":"claude","model":"b","cli":{}}}""", "Reject a name twice in any case")]
-    [InlineData("""{"claude":{"model":"a","cli":{}},"claude-cli":{"provider":"ollama","model":"b"}}""", "Reject a name that could be another connection's id")]
-    [InlineData("""{"work":{"provider":"copilot","model":"a","api":{"key":"${KEY}"}}}""", "Reject an API its provider doesn't have")]
+    [InlineData("""{"copilot":{"model":"a","api":{"key":"${KEY}"}}}""", "Reject an API its provider doesn't have")]
     [InlineData("""{"gemini":{"model":"a","cli":{"home":"x"}}}""", "Reject a home for Gemini's CLI, which has one sign-in")]
+    [InlineData("""{"gemini":{"model":"a","cli":[{},{"home":"x"}]}}""", "Reject a home for Gemini's CLI in a list")]
+    [InlineData("""{"claude":{"model":"a","cli":[]}}""", "Require a cli or api, which an empty list isn't")]
+    [InlineData("""{"claude":{"model":"a","cli":[{},null]}}""", "Reject an empty item in a list")]
+    [InlineData("""{"claude":{"model":"a","cli":[{},"x"]}}""", "Reject an item in a list that isn't an object")]
+    [InlineData("""{"claude":{"model":"a","cli":[{},{"enabld":false}]}}""", "Reject a misspelled setting in a list")]
+    [InlineData("""{"claudeWork":{"provider":"claude","model":"a","cli":{}}}""", "Reject an entry that isn't a provider")]
     [InlineData("""{"claude":{"model":"a","api":{"key":"${KEY}","home":"x"}}}""", "Reject a home on an API")]
     [InlineData("""{"openaiCompatible":{"model":"a","api":{"key":"${KEY}"}}}""", "Require an OpenAI-compatible endpoint")]
     [InlineData("""{"openai":{"model":"a","api":{}}}""", "Require an API key")]

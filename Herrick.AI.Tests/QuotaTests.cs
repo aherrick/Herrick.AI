@@ -190,7 +190,7 @@ public class QuotaTests : OfflineTest
     public async Task AReserveKeepsPartOfAPlanForYou()
     {
         // Codex has 75% of its 5-hour window and 99% of its week left.
-        static Settings Codex(int reserve) => new() { OpenAI = new("test-model", "low", Cli: new(FakeCli.Exe, ReservePercent: reserve)) };
+        static Settings Codex(int reserve) => new() { OpenAI = new("test-model", "low", Cli: [new(FakeCli.Exe, ReservePercent: reserve)]) };
         var reserved = (await new HerrickAI(Codex(80)).GetAvailabilityAsync()).Single();
         var open = (await new HerrickAI(Codex(70)).GetAvailabilityAsync()).Single();
         Assert.True(reserved is { IsAvailable: false, Status: "reserve reached" } &&

@@ -71,7 +71,7 @@ public sealed partial class HerrickAI
                 }
                 file?.Write(requestId, "batch-submit", new { route.Id, count = inputs.Length });
                 var job = new BatchJob(route.Provider, await batch.SubmitBatchAsync(call, bodies, timeout.Token),
-                    route.Model, ids, schema) { Name = route.Name };
+                    route.Model, ids, schema) { Account = route.Account };
                 Report("batch submitted");
                 file?.Write(requestId, "batch-job", new { job.Provider, job.Id, count = inputs.Length });
                 return job;
@@ -248,8 +248,8 @@ public sealed partial class HerrickAI
             job.RequestIds.Any(id => !Regex.IsMatch(id ?? "", BatchIdPattern)))
             throw new ArgumentException("Invalid batch handle.");
         var connection = connections.FirstOrDefault(c => c.Route.Mode == "api" && c.Route.Provider == job.Provider &&
-                c.Route.Name == job.Name)
-            ?? throw new InvalidOperationException($"Configure the original API, {job.Name}, to retrieve this batch.");
+                c.Route.Account == job.Account)
+            ?? throw new InvalidOperationException("Configure the original API provider to retrieve this batch.");
         if (connection.Provider is not ApiProvider api || api is not IBatchApi batch)
             throw new NotSupportedException("This provider has no batch API.");
         var key = Key(connection.Route);

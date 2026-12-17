@@ -75,7 +75,7 @@ public class RoutingTests : OfflineTest
         Assert.True(shared.Provider == "grok" && shared.Attempts[0] is { Id: "openai-api", Status: "HTTP 429", Skipped: true } &&
             openai == 1, "A client made With another skips the connection it found rate limited, without sending to it");
 
-        var other = desktop.With(new() { OpenAI = new("other-model", "low", Api: new(Var(Key), AllowPayAsYouGo: true)), Grok = Api() });
+        var other = desktop.With(new() { OpenAI = new("other-model", "low", Api: [new(Var(Key), AllowPayAsYouGo: true)]), Grok = Api() });
         var apart = await other.QueryAsync("three");
         Assert.True(apart.Provider == "grok" && apart.Attempts[0] is { Id: "openai-api", Skipped: false } && openai == 2 &&
             log.Count == 6, "A connection set up another way learns for itself, and the callbacks come along");
@@ -94,7 +94,7 @@ public class RoutingTests : OfflineTest
         Assert.True(e.Attempts.Count == 3, "Pay-as-you-go gate, preflight and aggregate failure");
         var snapshot = await new HerrickAI(new()
         {
-            OpenAI = Api(false), Grok = new("m", Api: new(Var("HERRICK_AI_UNSET_KEY"))),
+            OpenAI = Api(false), Grok = new("m", Api: [new(Var("HERRICK_AI_UNSET_KEY"))]),
             Ollama = new("local-model")
         }, http).GetAvailabilityAsync(refresh: true);
         Assert.True(snapshot.Select(a => $"{a.Route.Id}:{a.Status}").SequenceEqual(
@@ -258,11 +258,11 @@ public class RoutingTests : OfflineTest
             Assert.True(overage.Provider == "grok" && overage.Attempts is
                 [{ Id: "gemini-cli", Status: "allowance exhausted", Skipped: true }, { Id: "grok-cli", Status: "ok", PayAsYouGo: true }],
                 "Paid overage is tried after the plans, and its attempt is marked pay-as-you-go");
-            var own = await new HerrickAI(new() { Grok = new("test-model", "low", Cli: new(FakeCli.Exe, AllowPayAsYouGo: true)) })
+            var own = await new HerrickAI(new() { Grok = new("test-model", "low", Cli: [new(FakeCli.Exe, AllowPayAsYouGo: true)]) })
                 .QueryAsync("hello");
             var refused = await Assert.ThrowsAsync<UnavailableException>(() => new HerrickAI(new()
             {
-                Grok = new("test-model", "low", Cli: new(FakeCli.Exe, AllowPayAsYouGo: false)), AllowPayAsYouGo = true
+                Grok = new("test-model", "low", Cli: [new(FakeCli.Exe, AllowPayAsYouGo: false)]), AllowPayAsYouGo = true
             }).QueryAsync("hello"));
             Assert.True(own.Attempts is [{ Id: "grok-cli", Status: "ok", PayAsYouGo: true }] &&
                 refused.Attempts is [{ Id: "grok-cli", Status: "allowance exhausted" }],
@@ -291,7 +291,7 @@ public class RoutingTests : OfflineTest
             "A prompt that was sent and failed still throws, and one that nothing could take waits until it can");
 
         var budget = new ProviderSettings("test-model", "low",
-            Api: new(Var(Key), AllowPayAsYouGo: true, MonthlyBudget: 5), Price: new(Input: 2, Output: 10));
+            Api: [new(Var(Key), AllowPayAsYouGo: true, MonthlyBudget: 5)], Price: new(Input: 2, Output: 10));
         var spent = new HerrickAI(new() { OpenAI = budget }, http) { SpentThisMonth = _ => 5, WaitForAvailability = true };
         using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => spent.QueryAsync("three", cancel.Token));

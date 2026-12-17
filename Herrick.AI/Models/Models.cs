@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace Herrick.AI;
 
 /// <summary>One configured connection: a provider's CLI or API, or a model server on this machine.</summary>
-/// <param name="Provider">The provider, such as "claude" or "ollama".</param>
+/// <param name="Provider">The provider's name in the settings, such as "claude" or "ollama".</param>
 /// <param name="Mode">"cli" for a CLI signed in to your plan, "api" for a cloud API, or "local" for a model server on this machine.</param>
 /// <param name="Model">The model it asks for.</param>
 /// <param name="Effort">The reasoning level it asks for, or null for the provider's default.</param>
@@ -23,16 +23,19 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
     decimal? MonthlyBudget = null, int ReservePercent = 0, int BudgetResetsOn = 1)
 {
     /// <summary>
-    /// The connection's name in the settings: its provider's, such as "claude", or one of your own, such as "claudeWork"
-    /// for a second Claude account.
+    /// Which of the provider's clis or apis it is, counted from 1 in the order the settings list them: 2 for a second
+    /// Claude plan.
     /// </summary>
-    public string Name { get; init; } = Provider;
-
-    /// <summary>The name and mode, such as "claude-cli" or "claudeWork-cli", or just the name for a local model, such as "ollama".</summary>
-    public string Id => Mode == "local" ? Name : $"{Name}-{Mode}";
+    public int Account { get; init; } = 1;
 
     /// <summary>
-    /// The folder a CLI keeps its sign-in in, for another account than the usual one, or null for the usual one. It may
+    /// The provider and mode, such as "claude-cli", and the account after the first, as in "claude-cli-2". Just the
+    /// provider for a local model, such as "ollama".
+    /// </summary>
+    public string Id => Mode == "local" ? Provider : Account > 1 ? $"{Provider}-{Mode}-{Account}" : $"{Provider}-{Mode}";
+
+    /// <summary>
+    /// The folder a CLI keeps its sign-in in, for another plan than the usual one, or null for the usual one. It may
     /// hold ${NAME}.
     /// </summary>
     public string? Home { get; init; }

@@ -4,8 +4,7 @@ using System.Text.Json.Nodes;
 namespace Herrick.AI.Tests;
 
 /// <summary>
-/// Second accounts: an entry with a name of its own is another connection of its provider, and each CLI signs in from
-/// the folder its entry names.
+/// More than one plan of a provider: each cli in a list is its own connection, and each CLI signs in from its home.
 /// </summary>
 public class AccountTests : OfflineTest
 {
@@ -26,15 +25,15 @@ public class AccountTests : OfflineTest
     {
         var image = Path.Combine(Folder, "house.png");
         await File.WriteAllBytesAsync(image, [1, 2, 3]);
-        var (claude, codex, grok) = (Path.Combine(Folder, "claude-work"), Path.Combine(Folder, "codex-work"),
-            Path.Combine(Folder, "grok-work"));
+        var (claude, codex, grok) = (Path.Combine(Folder, "claude-2"), Path.Combine(Folder, "codex-2"),
+            Path.Combine(Folder, "grok-2"));
         var runs = await Traced(async () =>
         {
-            await new HerrickAI(new() { Claude = new("test-model", "low", Cli: In(claude)) }).QueryAsync("hello");
-            var openai = new HerrickAI(new() { OpenAI = new("test-model", "low", Cli: In(codex)) });
+            await new HerrickAI(new() { Claude = new("test-model", "low", Cli: [In(claude)]) }).QueryAsync("hello");
+            var openai = new HerrickAI(new() { OpenAI = new("test-model", "low", Cli: [In(codex)]) });
             await openai.QueryAsync("color?", [image]);
             await openai.GetAvailabilityAsync(refresh: true);
-            var xai = new HerrickAI(new() { Grok = new("test-model", "low", Cli: In(grok)) });
+            var xai = new HerrickAI(new() { Grok = new("test-model", "low", Cli: [In(grok)]) });
             await xai.QueryAsync("hello");
             await xai.GetAvailabilityAsync(refresh: true);
         });
@@ -51,22 +50,23 @@ public class AccountTests : OfflineTest
     }
 
     [Fact]
-    public async Task ASecondClaudeAccountAnswersWhenTheFirstCant()
+    public async Task ASecondClaudePlanAnswersWhenTheFirstCant()
     {
-        var work = Path.Combine(Folder, "claude-work");
+        var second = Path.Combine(Folder, "claude-2");
         var exe = JsonSerializer.Serialize(FakeCli.Exe);
         Result? answer = null;
         var runs = await Traced(async () => answer = await new HerrickAI(Settings.Parse($$"""
             {
-              "claude": { "model": "other-model", "effort": "low", "cli": { "cliPath": {{exe}} } },
-              "claudeWork": { "provider": "claude", "model": "test-model", "effort": "low",
-                "cli": { "cliPath": {{exe}}, "home": {{JsonSerializer.Serialize(work)}} } }
+              "claude": { "model": "test-model", "effort": "low", "cli": [
+                { "cliPath": {{exe}}, "model": "other-model" },
+                { "cliPath": {{exe}}, "home": {{JsonSerializer.Serialize(second)}} }
+              ] }
             }
             """)).QueryAsync("hello"));
-        Assert.True(answer is { Text: "ok", Provider: "claude", Route.Id: "claudeWork-cli" } &&
-            answer.Attempts is [{ Id: "claude-cli", Status: "Claude CLI error" }, { Id: "claudeWork-cli", Status: "ok" }] &&
-            runs.Count(run => (string?)run["claude"] == work) == 1,
-            "When the first account fails, the second answers from its own folder, and each is its own connection");
+        Assert.True(answer is { Text: "ok", Provider: "claude", Route: { Id: "claude-cli-2", Account: 2 } } &&
+            answer.Attempts is [{ Id: "claude-cli", Status: "Claude CLI error" }, { Id: "claude-cli-2", Status: "ok" }] &&
+            runs.Count(run => (string?)run["claude"] == second) == 1,
+            "When the first plan fails, the second answers from its own folder, and each is its own connection");
     }
 
     [Fact]
@@ -76,14 +76,14 @@ public class AccountTests : OfflineTest
         var tokens = new[] { "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN" }
             .ToDictionary(name => name, Environment.GetEnvironmentVariable);
         var signedOut = Directory.CreateDirectory(Path.Combine(Folder, "copilot")).FullName;
-        var work = Directory.CreateDirectory(Path.Combine(Folder, "copilot-work")).FullName;
-        await File.WriteAllTextAsync(Path.Combine(work, "config.json"),
-            """{ "loggedInUsers": [{ "host": "https://github.com", "login": "work" }] }""");
+        var second = Directory.CreateDirectory(Path.Combine(Folder, "copilot-2")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(second, "config.json"),
+            """{ "loggedInUsers": [{ "host": "https://github.com", "login": "second" }] }""");
         try
         {
             foreach (var name in tokens.Keys) Environment.SetEnvironmentVariable(name, null);
             Environment.SetEnvironmentVariable("COPILOT_HOME", signedOut);
-            var answer = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: In(work)) }).QueryAsync("Say hello.");
+            var answer = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: [In(second)]) }).QueryAsync("Say hello.");
             Assert.True(answer.Text == "Hello",
                 "Copilot signs in with the account in its home, though your own Copilot isn't signed in");
         }

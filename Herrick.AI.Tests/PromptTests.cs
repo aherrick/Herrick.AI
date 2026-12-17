@@ -70,7 +70,7 @@ public class PromptTests : OfflineTest
                 : """{"stop_reason":"end_turn","content":[{"type":"text","text":"hi"}]}""");
         }, models: false);
         using var http = new HttpClient(stub);
-        var settings = new Settings { Claude = new("test-model", Api: new(Var(Key), Workspace: "wrkspc_test")) };
+        var settings = new Settings { Claude = new("test-model", Api: [new(Var(Key), Workspace: "wrkspc_test")]) };
         var claude = new HerrickAI(settings, http);
         await claude.QueryAsync("one");
         await claude.QueryAsync("two");

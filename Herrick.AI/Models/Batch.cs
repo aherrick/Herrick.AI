@@ -18,10 +18,10 @@ public sealed record BatchRequest(string Id, string Prompt, IReadOnlyList<string
 public sealed record BatchJob(string Provider, string Id, string Model, IReadOnlyList<string> RequestIds, string? Schema = null)
 {
     /// <summary>
-    /// The connection that took it, by its name in the settings, such as "openai", or "openaiWork" for a second account.
-    /// Its results are read with the same key.
+    /// Which of the provider's apis took it, counted from 1 in the order the settings list them. Its results are read
+    /// with the same key.
     /// </summary>
-    public string Name { get; init; } = Provider;
+    public int Account { get; init; } = 1;
 
     /// <summary>True when no batch API took it, so its prompts ran one at a time.</summary>
     public bool IsIndividual => Provider == "individual";

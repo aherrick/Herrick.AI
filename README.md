@@ -47,18 +47,19 @@ Give each provider a `model`. Add `"cli": {}` to use its CLI on your plan, and a
 
 ### More than one account
 
-Give the second a name of your own, in letters and digits, and say which provider it is:
+Make `cli` a list, one for each plan, tried in that order:
 
 ```jsonc
-"claude": { "model": "claude-opus-5-5", "cli": {} },
-"claudeWork": {
-  "provider": "claude",
+"claude": {
   "model": "claude-opus-5-5",
-  "cli": { "home": "${USERPROFILE}\\.claude-work" }
+  "cli": [
+    {},
+    { "home": "${USERPROFILE}\\.claude-2" }
+  ]
 }
 ```
 
-A CLI keeps its sign-in in a folder, and `home` names another. Sign in to it once with the CLI's own variable set to it, as in `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-work"; claude auth login`. That's `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, `GROK_HOME` for Grok and `COPILOT_HOME` for Copilot. Gemini's CLI has one sign-in per computer. An `api` needs no folder, only its own `key`. Each entry is its own connection, with its own allowance and its own row on the dashboard.
+The first uses the CLI's usual sign-in. `home` is the folder another one is in. Sign in to it once with the CLI's own variable set to it, as in `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-2"; claude auth login`. That's `CLAUDE_CONFIG_DIR` for Claude Code, `CODEX_HOME` for Codex, `GROK_HOME` for Grok and `COPILOT_HOME` for Copilot. Gemini's CLI has one sign-in per computer. Each one is its own connection, with its own allowance and dashboard row: `claude-cli`, then `claude-cli-2`. An `api` can be a list of keys the same way.
 
 ## How it chooses
 
@@ -90,7 +91,6 @@ Claude Code answers until a quarter of its plan is left, then Azure answers, up 
 
 | Setting | Where | Default | What it does |
 | --- | --- | --- | --- |
-| `provider` | Provider | Its name | Which provider an entry with a name of your own is, such as `"claude"`. |
 | `model` | Provider, `cli`, `api` | Required | The model to use. |
 | `effort` | Provider, `cli`, `api` | The provider's | A reasoning level, such as `low` or `high`. |
 | `key` | `api` | Required | The API key. `"${NAME}"` reads an environment variable. |

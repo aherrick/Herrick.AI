@@ -8,8 +8,8 @@ namespace Herrick.AI;
 /// <summary>
 /// Your connections and limits, usually read from ai.json. What you have already paid for goes first, in the order
 /// written: providers' clis top to bottom, and local models. APIs come after them, in the same order, and each api in
-/// the file may spend. Leave a provider or connection out to never use it. Each entry is named for its provider, such
-/// as "claude", or has a name of your own and says which provider it is, as a second account does.
+/// the file may spend. Leave a provider or connection out to never use it. A cli or api may be a list, one for each
+/// account, such as two Claude plans.
 /// </summary>
 public sealed class Settings
 {
@@ -32,13 +32,7 @@ public sealed class Settings
     static readonly string Shared = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Herrick.AI", "ai.json");
 
-    // Every provider an entry can be. Foundry Local and Ollama serve a model on this machine. The rest have a cli, an
-    // api or both.
-    static readonly string[] Kinds = ["gemini", "grok", "openai", "claude", "copilot", "azureFoundry", "openaiCompatible",
-        "foundryLocal", "ollama"];
-    static readonly string[] LocalModels = ["foundryLocal", "ollama"];
-
-    readonly List<(string Name, object Entry, Func<Settings, Route[]> Routes)> entries = [];
+    readonly List<(string Name, Func<Settings, Route[]> Routes)> providers = [];
     string[]? keyVariables;
 
     /// <summary>
@@ -67,49 +61,8 @@ public sealed class Settings
         var root = JsonObject.Create(document.RootElement)!;
         var retired = root.Select(p => p.Key).Where(name => Retired.Contains(name, StringComparer.OrdinalIgnoreCase));
         foreach (var name in retired.ToArray()) root.Remove(name);
-        // Each object is a connection's entry, kept in the order written. The rest are settings for every connection.
-        var entries = root.Where(p => p.Value is JsonObject).ToArray();
-        foreach (var (name, _) in entries) root.Remove(name);
-        var settings = root.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
-        foreach (var (name, entry) in entries) settings.Read(name, (JsonObject)entry!);
-        return settings;
+        return root.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
     }
-
-    // An entry under a provider's name is that provider. Any other name is your own, such as "claudeWork" for a second
-    // Claude account, and its "provider" says which provider it is.
-    void Read(string name, JsonObject entry)
-    {
-        var own = Kind(name);
-        var given = entry["provider"];
-        entry.Remove("provider");
-        string provider;
-        if (given == null)
-            provider = own ?? throw new JsonException($"{name} isn't a setting or a provider. To give a connection a " +
-                "name of your own, say which provider it is, as in \"provider\": \"claude\".");
-        else
-        {
-            provider = (given.GetValueKind() == JsonValueKind.String ? Kind(given.GetValue<string>()) : null) ??
-                throw new JsonException($"{name}'s provider must be one of {string.Join(", ", Kinds)}.");
-            if (own != null && own != provider)
-                throw new JsonException($"{name} is a provider's name, so it can't be {provider}. Give it a name of your own.");
-            // Letters and digits only, so its id, such as claudeWork-cli, is no other connection's.
-            if (own == null && (name.Length == 0 || !name.All(char.IsAsciiLetterOrDigit)))
-                throw new JsonException($"Name {name} with letters and digits only, such as claudeWork.");
-        }
-        name = own ?? name;
-        object value;
-        try
-        {
-            value = LocalModels.Contains(provider)
-                ? entry.Deserialize<LocalModelSettings>(Json)! : entry.Deserialize<ProviderSettings>(Json)!;
-        }
-        catch (JsonException e) { throw new JsonException($"{name}: {e.Message}", e); }
-        if (value is LocalModelSettings local) Add(name, provider, local);
-        else Add(name, provider, (ProviderSettings)value);
-    }
-
-    // A provider's name as Herrick.AI writes it, whatever its case, or null for a name that isn't one.
-    static string? Kind(string name) => Kinds.FirstOrDefault(kind => kind.Equals(name, StringComparison.OrdinalIgnoreCase));
 
     // maxOutputTokens capped every answer. Each AI now answers at its own length.
     static readonly string[] Retired = ["maxOutputTokens"];
@@ -146,60 +99,45 @@ public sealed class Settings
     /// <summary>How long a connection waits after a failure that reported no reset time.</summary>
     public int CooldownSeconds { get; init; } = 300;
 
-    // Setting a provider records its position, so routes follow the file or object-initializer order. A second account
-    // has a name of its own, which only ai.json can give.
+    // Setting a provider records its position, so routes follow the file or object-initializer order.
     /// <summary>Gemini: the Antigravity CLI (agy) signed in with Google, and the Gemini API.</summary>
-    public ProviderSettings? Gemini { get => Get<ProviderSettings>("gemini"); init => Add("gemini", "gemini", value); }
+    public ProviderSettings? Gemini { get; init => field = Add("gemini", value); }
     /// <summary>Grok: Grok Build's CLI signed in with xAI, and the xAI API.</summary>
-    public ProviderSettings? Grok { get => Get<ProviderSettings>("grok"); init => Add("grok", "grok", value); }
+    public ProviderSettings? Grok { get; init => field = Add("grok", value); }
     /// <summary>OpenAI: the Codex CLI signed in with ChatGPT, and the OpenAI API.</summary>
-    public ProviderSettings? OpenAI { get => Get<ProviderSettings>("openai"); init => Add("openai", "openai", value); }
+    public ProviderSettings? OpenAI { get; init => field = Add("openai", value); }
     /// <summary>Claude: Claude Code signed in to a Claude plan, and the Claude API.</summary>
-    public ProviderSettings? Claude { get => Get<ProviderSettings>("claude"); init => Add("claude", "claude", value); }
+    public ProviderSettings? Claude { get; init => field = Add("claude", value); }
     /// <summary>GitHub Copilot: the Copilot CLI signed in to a Copilot plan. CLI only.</summary>
-    public ProviderSettings? Copilot { get => Get<ProviderSettings>("copilot"); init => Add("copilot", "copilot", value); }
+    public ProviderSettings? Copilot { get; init => field = Add("copilot", value); }
     /// <summary>Azure AI Foundry: a deployment's OpenAI-compatible API. API only.</summary>
-    public ProviderSettings? AzureFoundry
-    {
-        get => Get<ProviderSettings>("azureFoundry");
-        init => Add("azureFoundry", "azureFoundry", value);
-    }
+    public ProviderSettings? AzureFoundry { get; init => field = Add("azureFoundry", value); }
     /// <summary>
     /// Any other API that works like OpenAI's, such as OpenRouter, DeepSeek, Groq or Mistral, at the base URL in
     /// api.endpoint. API only.
     /// </summary>
-    public ProviderSettings? OpenAICompatible
-    {
-        get => Get<ProviderSettings>("openaiCompatible");
-        init => Add("openaiCompatible", "openaiCompatible", value);
-    }
+    public ProviderSettings? OpenAICompatible { get; init => field = Add("openaiCompatible", value); }
     /// <summary>Foundry Local: a model served on this machine.</summary>
-    public LocalModelSettings? FoundryLocal
-    {
-        get => Get<LocalModelSettings>("foundryLocal");
-        init => Add("foundryLocal", "foundryLocal", value);
-    }
+    public LocalModelSettings? FoundryLocal { get; init => field = Add("foundryLocal", value); }
     /// <summary>Ollama: a model served on this machine.</summary>
-    public LocalModelSettings? Ollama { get => Get<LocalModelSettings>("ollama"); init => Add("ollama", "ollama", value); }
+    public LocalModelSettings? Ollama { get; init => field = Add("ollama", value); }
 
-    T? Get<T>(string name) where T : class => entries.FirstOrDefault(e => e.Name == name).Entry as T;
-
-    ProviderSettings Add(string name, string provider, ProviderSettings? settings)
+    ProviderSettings Add(string name, ProviderSettings? provider)
     {
-        if (settings?.Cli == null && settings?.Api == null) throw new ArgumentException($"Configure cli or api for {name}.");
-        return Record(name, settings, all => settings.Routes(name, provider, all));
+        if (provider?.Cli is not { Count: > 0 } && provider?.Api is not { Count: > 0 })
+            throw new ArgumentException($"Configure cli or api for {name}.");
+        return Add(name, provider, settings => provider.Routes(name, settings));
     }
 
-    LocalModelSettings Add(string name, string provider, LocalModelSettings? local) =>
-        Record(name, local ?? throw new ArgumentException($"Give {name} a model."), _ => local.Routes(name, provider));
+    LocalModelSettings Add(string name, LocalModelSettings? local) =>
+        Add(name, local ?? throw new ArgumentException($"Give {name} a model."), _ => local.Routes(name));
 
-    T Record<T>(string name, T entry, Func<Settings, Route[]> routes) where T : notnull
+    T Add<T>(string name, T provider, Func<Settings, Route[]> routes)
     {
-        if (entries.Any(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            throw new JsonException($"{name} is in the settings twice. Put a provider's cli and api in one entry, and " +
-                "give a second account a name of its own.");
-        entries.Add((name, entry, routes));
-        return entry;
+        if (providers.Any(p => p.Name == name))
+            throw new JsonException($"{name} is in the settings twice. Put all its clis and apis in one entry.");
+        providers.Add((name, routes));
+        return provider;
     }
 
     // API keys named as ${NAME} are taken out of a CLI's environment, so it uses its own sign-in.
@@ -208,11 +146,11 @@ public sealed class Settings
 
     internal IReadOnlyList<Route> Routes()
     {
-        if (entries.Count == 0) throw new ArgumentException("Configure at least one provider.");
+        if (providers.Count == 0) throw new ArgumentException("Configure at least one provider.");
         if (TimeoutSeconds is < 1 or > 86400 || CooldownSeconds is < 1 or > 31536000)
             throw new ArgumentException("Check timeoutSeconds and cooldownSeconds.");
         if (ReservePercent is < 0 or > 100) throw new ArgumentException("Set reservePercent from 0 to 100.");
-        var routes = entries.SelectMany(e => e.Routes(this)).ToArray();
+        var routes = providers.SelectMany(p => p.Routes(this)).ToArray();
         return [.. routes.Where(r => !r.PayAsYouGo), .. routes.Where(r => r.PayAsYouGo)];
     }
 
@@ -278,28 +216,47 @@ public sealed class Settings
 /// <summary>A provider with a CLI and an API, such as Claude. Configure "cli", "api" or both.</summary>
 /// <param name="Model">The model both ask for, unless one names its own.</param>
 /// <param name="Effort">A reasoning level such as "low" or "high". Leave it out for the provider's default.</param>
-/// <param name="Cli">The provider's CLI, signed in to your plan.</param>
-/// <param name="Api">The provider's cloud API.</param>
+/// <param name="Cli">
+/// The provider's CLI signed in to your plan, or one for each plan, such as two Claude plans, in the order to try them.
+/// In ai.json, one object or a list.
+/// </param>
+/// <param name="Api">The provider's cloud API, or one for each key. In ai.json, one object or a list.</param>
 /// <param name="Price">The model's price, when Herrick.AI doesn't know it, for the costs the provider doesn't report.</param>
-public sealed record ProviderSettings(string Model, string? Effort = null, CliSettings? Cli = null,
-    ApiSettings? Api = null, Price? Price = null)
+public sealed record ProviderSettings(string Model, string? Effort = null,
+    [property: JsonConverter(typeof(OneOrMore<CliSettings>))] IReadOnlyList<CliSettings>? Cli = null,
+    [property: JsonConverter(typeof(OneOrMore<ApiSettings>))] IReadOnlyList<ApiSettings>? Api = null,
+    Price? Price = null)
 {
-    internal Route[] Routes(string name, string provider, Settings settings)
+    // Each cli is a sign-in and each api a key, counted from 1 in the order written: claude-cli, then claude-cli-2.
+    internal Route[] Routes(string name, Settings settings)
     {
-        var routes = new List<Route>();
-        if (Cli is { } cli)
-            routes.Add(new(provider, "cli", cli.Model ?? Model, cli.Effort ?? Effort,
-                cli.AllowPayAsYouGo ?? settings.AllowPayAsYouGo, CliPath: cli.CliPath,
-                Price: cli.Price ?? Price ?? Prices.Of(cli.Model ?? Model), MonthlyBudget: cli.MonthlyBudget,
-                ReservePercent: cli.ReservePercent ?? settings.ReservePercent, BudgetResetsOn: cli.BudgetResetsOn ?? 1)
-                { Name = name, Home = cli.Home });
-        if (Api is { } api)
-            routes.Add(new Route(provider, "api", api.Model ?? Model, api.Effort ?? Effort,
-                api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
-                Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget,
-                BudgetResetsOn: api.BudgetResetsOn ?? 1) { Name = name, Key = api.Key, Workspace = api.Workspace });
-        return routes.Select(Settings.Valid).ToArray();
+        var clis = (Cli ?? []).Select((cli, i) => new Route(name, "cli", cli.Model ?? Model, cli.Effort ?? Effort,
+            cli.AllowPayAsYouGo ?? settings.AllowPayAsYouGo, CliPath: cli.CliPath,
+            Price: cli.Price ?? Price ?? Prices.Of(cli.Model ?? Model), MonthlyBudget: cli.MonthlyBudget,
+            ReservePercent: cli.ReservePercent ?? settings.ReservePercent, BudgetResetsOn: cli.BudgetResetsOn ?? 1)
+            { Account = i + 1, Home = cli.Home });
+        var apis = (Api ?? []).Select((api, i) => new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
+            api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
+            Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget,
+            BudgetResetsOn: api.BudgetResetsOn ?? 1) { Account = i + 1, Key = api.Key, Workspace = api.Workspace });
+        return clis.Concat(apis).Select(Settings.Valid).ToArray();
     }
+}
+
+// A cli or api in ai.json is one object, or a list of them for more than one account.
+sealed class OneOrMore<T> : JsonConverter<IReadOnlyList<T>> where T : class
+{
+    public override IReadOnlyList<T> Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartArray)
+            return [JsonSerializer.Deserialize<T>(ref reader, options)!];
+        var items = JsonSerializer.Deserialize<T?[]>(ref reader, options)!;
+        if (items.Any(item => item == null)) throw new JsonException("Each cli or api in a list must be an object.");
+        return items!;
+    }
+
+    public override void Write(Utf8JsonWriter writer, IReadOnlyList<T> value, JsonSerializerOptions options) =>
+        JsonSerializer.Serialize(writer, value.ToArray(), options);
 }
 
 /// <summary>A provider's CLI, signed in to your plan. A setting here replaces the provider's, or the file's.</summary>
@@ -315,9 +272,9 @@ public sealed record ProviderSettings(string Model, string? Effort = null, CliSe
 /// starts it on its last day.
 /// </param>
 /// <param name="Home">
-/// The folder the CLI keeps its sign-in in, for another account than the usual one, such as a second Claude plan. Sign
-/// in to it once with the CLI's own variable set to it: CLAUDE_CONFIG_DIR for Claude Code, CODEX_HOME for Codex,
-/// GROK_HOME for Grok or COPILOT_HOME for Copilot. Gemini's CLI has one sign-in per computer. It may hold ${NAME}.
+/// The folder the CLI keeps its sign-in in, for another plan than the usual one, such as a second Claude plan. Sign in
+/// to it once with the CLI's own variable set to it: CLAUDE_CONFIG_DIR for Claude Code, CODEX_HOME for Codex, GROK_HOME
+/// for Grok or COPILOT_HOME for Copilot. Gemini's CLI has one sign-in per computer. It may hold ${NAME}.
 /// </param>
 public sealed record CliSettings(string? CliPath = null, string? Model = null, string? Effort = null,
     int? ReservePercent = null, bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null,
@@ -358,6 +315,5 @@ public sealed record ApiSettings(string Key, string? Endpoint = null, string? Mo
 /// <param name="CliPath">Foundry Local only: its CLI, when it isn't on the PATH. Without an endpoint, it finds the server.</param>
 public sealed record LocalModelSettings(string Model, string? Endpoint = null, string? CliPath = null)
 {
-    internal Route[] Routes(string name, string provider) =>
-        [Settings.Valid(new(provider, "local", Model, CliPath: CliPath, Endpoint: Endpoint) { Name = name })];
+    internal Route[] Routes(string name) => [Settings.Valid(new(name, "local", Model, CliPath: CliPath, Endpoint: Endpoint))];
 }

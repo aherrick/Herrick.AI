@@ -59,8 +59,8 @@ public class CopilotTests : OfflineTest
             Environment.SetEnvironmentVariable(Scenario, "exhausted");
             var plan = await Assert.ThrowsAsync<UnavailableException>(() =>
                 new HerrickAI(new() { Copilot = Cli() }).QueryAsync("Say hello."));
-            var overage = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: new(FakeCli.Exe,
-                AllowPayAsYouGo: true)) }).QueryAsync("Say hello.");
+            var overage = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: [new(FakeCli.Exe,
+                AllowPayAsYouGo: true)]) }).QueryAsync("Say hello.");
             Assert.True(plan.Attempts is [{ Status: "allowance exhausted", Skipped: true }] &&
                 overage.Attempts is [{ Status: "ok", PayAsYouGo: true }],
                 "A used-up plan waits, unless its paid overage is allowed, which bills");

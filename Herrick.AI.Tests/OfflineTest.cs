@@ -78,8 +78,8 @@ public abstract class OfflineTest : IDisposable
 
     /// <summary>An API connection with the fake key. It runs unless allowPayAsYouGo is false.</summary>
     protected static ProviderSettings Api(bool? allowPayAsYouGo = true, string? endpoint = null) =>
-        new("test-model", "low", Api: new(Var(Key), endpoint, AllowPayAsYouGo: allowPayAsYouGo));
+        new("test-model", "low", Api: [new(Var(Key), endpoint, AllowPayAsYouGo: allowPayAsYouGo)]);
 
     /// <summary>A CLI connection whose CLI is the fake one.</summary>
-    protected static ProviderSettings Cli() => new("test-model", "low", Cli: new(FakeCli.Exe));
+    protected static ProviderSettings Cli() => new("test-model", "low", Cli: [new(FakeCli.Exe)]);
 }
