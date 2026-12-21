@@ -33,17 +33,26 @@ async function askPage(question, images, continuing) {
       throw Error("Existing chat or draft detected. Left untouched.");
 
     if (images.length) {
-      // ChatGPT's own upload input, the one that takes several images.
-      const inputs = [...document.querySelectorAll('input[type="file"]')];
-      const input = inputs.find(i => i.multiple && /image|^$/.test(i.accept || "")) || inputs.find(i => /image/.test(i.accept || ""));
-      if (!input) throw Error("No file upload input found. Nothing sent.");
+      // ChatGPT's own upload input, the one that takes several images. It can come a moment after the editor.
+      const fileInputs = () => [...document.querySelectorAll('input[type="file"]')];
+      const input = await wait(() => fileInputs().find(i => i.multiple && /image|^$/.test(i.accept || "")) ||
+        fileInputs().find(i => /image/.test(i.accept || "")), 15000);
+      if (!input) {
+        const found = fileInputs().map(i => (i.multiple ? "multiple " : "") + (i.accept || "any").slice(0, 40));
+        const buttons = [...(editor.closest("form") || document).querySelectorAll("button")].filter(visible)
+          .map(b => b.getAttribute("aria-label") || b.getAttribute("data-testid")).filter(Boolean).slice(0, 8);
+        throw Error("No file upload input found. File inputs: " + (found.join(", ") || "none") +
+          ". Buttons: " + (buttons.join(", ") || "none") + ". Nothing sent.");
+      }
+      const shown = document.images.length;
       const files = new DataTransfer();
       for (const { name, type, data } of images)
         files.items.add(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name, { type }));
       input.files = files.files;
       input.dispatchEvent(new Event("change", { bubbles: true }));
-      // Wait until every image shows in the composer, when the page shows them as blob previews.
-      await wait(() => document.querySelectorAll('img[src^="blob:"]').length >= images.length, 60000);
+      // Each image shows in the composer once it's attached. A prompt without them would be answered without them.
+      if (!await wait(() => document.images.length - shown >= images.length, 60000))
+        throw Error("The images didn't show in the composer. Nothing sent.");
     }
 
     const box = locate() || editor;

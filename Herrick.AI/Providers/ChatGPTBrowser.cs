@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
@@ -87,12 +88,15 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
         }
     }
 
-    // The extension tries to connect every 30 seconds, and at once when its icon is clicked.
+    // The extension connects as Edge starts, every 30 seconds after, and at once when its icon is clicked. When it
+    // hasn't in a few seconds, Edge may not be running, so it's started with no window. That does nothing if it is.
     static async Task<WebSocket> ConnectedAsync(Call call, CancellationToken ct)
     {
         for (var second = 0; second < 90; second++)
         {
             if (edge is { State: WebSocketState.Open } socket) return socket;
+            if (second == 3 && OperatingSystem.IsWindows())
+                Process.Start(new ProcessStartInfo("msedge", "--no-startup-window") { UseShellExecute = true })?.Dispose();
             await Task.Delay(1000, ct);
         }
         throw new Miss("EdgeChat not connected", call.Later);

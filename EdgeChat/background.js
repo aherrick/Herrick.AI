@@ -41,7 +41,15 @@ function connect() {
     try {
       const start = Date.now();
       // Herrick.AI names the chat its last answer came from, to continue it.
-      const tab = await chrome.tabs.create({ url: "https://chatgpt.com/" + (chat ? "c/" + chat : ""), active: false });
+      const url = "https://chatgpt.com/" + (chat ? "c/" + chat : "");
+      let tab, ownWindow = false;
+      try {
+        tab = await chrome.tabs.create({ url, active: false });
+      } catch {
+        // Edge runs with no window open here, so the chat gets one of its own, minimized, which closes after the answer.
+        ownWindow = true;
+        tab = (await chrome.windows.create({ url, focused: false, state: "minimized" })).tabs[0];
+      }
       for (let i = 0; i < 80; i++) {
         await delay(250);
         if ((await chrome.tabs.get(tab.id)).status === "complete") break;
@@ -52,9 +60,9 @@ function connect() {
       // Stop a little before Herrick.AI does, so it hears why.
       const answer = await waitForReply({ tabId: tab.id }, question, ws, start, Math.max(60, timeoutSeconds - 10) * 1000);
       // The chat it's in, for the next prompt to continue.
-      const { url, active } = await chrome.tabs.get(tab.id);
-      ws.send(JSON.stringify({ id, answer, chat: new URL(url).pathname.match(/^\/c\/([^/]+)/)?.[1] }));
-      if (!active) await chrome.tabs.remove(tab.id).catch(() => {});
+      const current = await chrome.tabs.get(tab.id);
+      ws.send(JSON.stringify({ id, answer, chat: new URL(current.url).pathname.match(/^\/c\/([^/]+)/)?.[1] }));
+      if (ownWindow || !current.active) await chrome.tabs.remove(tab.id).catch(() => {});
     } catch (e) {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id, error: e.message }));
     } finally { busy = false; }
