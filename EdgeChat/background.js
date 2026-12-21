@@ -77,7 +77,7 @@ chrome.alarms.create("reconnect", { periodInMinutes: 0.5 });
 connect();
 
 async function waitForReply(target, question, ws, start, limit) {
-  let last = '', since = 0, state = 'waiting', url = '', locked = false, verify = false, changedAt = 0;
+  let last = '', since = 0, state = 'waiting', url = '', from = '', locked = false, verify = false, changedAt = 0;
   while (Date.now() - start < limit) {
     await delay(750);
     if (ws.readyState !== WebSocket.OPEN) throw Error('Herrick.AI disconnected');
@@ -96,14 +96,16 @@ async function waitForReply(target, question, ws, start, limit) {
       verify = true;
       last = '';
       changedAt = Date.now();
+      from = url;
     }
     if (chat) url = chat;
     if (verify) {
       const [check] = await chrome.scripting.executeScript({
         target, func: verifyPrompt, args: [question, url]
       });
-      if (!check?.result) {
-        if (Date.now() - changedAt > 12000) throw Error('Chat URL changed and the original prompt could not be verified. Tab left open.');
+      if (check?.result !== true) {
+        if (Date.now() - changedAt > 12000)
+          throw Error(`The chat moved from ${from} to ${url}, and the prompt isn't there: ${check?.result}. Tab left open.`);
         continue;
       }
       locked = true;
@@ -128,21 +130,25 @@ async function waitForReply(target, question, ws, start, limit) {
   throw Error('Reply not confirmed. ' + state + '. Tab left open.');
 }
 
+// Whether the tab shows chat id with the prompt as its only one: true, or why not. The page can format a prompt, as with
+// lists or curly quotes, so only its letters are compared. Nothing of the page leaves the tab.
 function verifyPrompt(question, id) {
-  if (location.origin !== 'https://chatgpt.com' || location.pathname.split('/')[2] !== id) return false;
+  if (location.origin !== 'https://chatgpt.com' || location.pathname.split('/')[2] !== id) return 'another page';
   const root = document.querySelector('main,[role="main"]') || document.body;
-  const norm = s => (s || '').replace(/\s+/g,' ').trim();
-  const prompt = norm(question);
+  const letters = s => (s || '').replace(/[^\p{L}]+/gu, '').toLowerCase();
+  const prompt = letters(question);
   const shown = e => e.getClientRects().length && !e.closest('nav,aside,header,button,form,textarea,[contenteditable="true"],[aria-hidden="true"],[hidden]');
   const users = [...root.querySelectorAll('[data-message-author-role="user"],[data-turn="user"],[data-role="user"],[data-author="user"]')].filter(shown);
+  if (!users.length)
+    return [...root.querySelectorAll('div,p,span,pre')].some(el =>
+      el.childElementCount < 4 && letters(el.textContent) === prompt && shown(el) &&
+      !el.closest('[data-message-author-role="assistant"],[data-turn="assistant"],.markdown')) || 'no prompt shown';
+  const turns = users.filter(e => !users.some(other => other !== e && other.contains(e)));
+  if (turns.length !== 1) return turns.length + ' prompts shown';
   // With images attached, the turn also holds them, so the prompt only has to be in it.
-  const matches = el => norm(el.innerText).includes(prompt);
-  if (users.length) {
-    const turns = users.filter(e => !users.some(other => other !== e && other.contains(e)));
-    return turns.length === 1 && (matches(turns[0]) || [...turns[0].querySelectorAll('div,p,span')].some(matches));
-  }
-  // Only compare the submitted prompt locally. Never return the page contents.
-  return [...root.querySelectorAll('div,p,span,pre')].some(el =>
-    el.childElementCount < 4 && norm(el.textContent) === prompt && shown(el) &&
-    !el.closest('[data-message-author-role="assistant"],[data-turn="assistant"],.markdown') && matches(el));
+  const text = letters(turns[0].innerText);
+  if (text.includes(prompt)) return true;
+  let found = 0;
+  while (text.includes(prompt.slice(0, found + 1))) found++;
+  return `the prompt shown has the first ${found} of its ${prompt.length} letters`;
 }
