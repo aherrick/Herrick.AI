@@ -114,13 +114,13 @@ internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
         }
         if (rows.Count != handle.RequestIds.Count && rows.Any(row => row?["metadata"]?["key"] == null))
             throw new JsonException("Gemini returned an incomplete unkeyed result list.");
-        IReadOnlyList<BatchReply> replies = rows.Select((row, index) =>
+        IReadOnlyList<BatchReply> replies = [.. rows.Select((row, index) =>
         {
             var id = row?["metadata"]?["key"]?.ToString() ?? handle.RequestIds[index];
             return row?["response"] != null ? new BatchReply(id, row["response"], null) :
                 new BatchReply(id, null, row?["error"]?["status"]?.ToString() ??
                     row?["error"]?["code"]?.ToString() ?? "unknown error");
-        }).ToArray();
+        })];
         return Task.FromResult(replies);
     }
 }
@@ -150,9 +150,8 @@ internal sealed class GeminiCli(Route route) : Provider(route), IQuotaCheck
         var input = JsonSerializer.Serialize(new { @event = "user", message = new { content = call.TextPrompt() } });
         var (output, _) = await call.RunAsync(Exe, args, input + "\n", ct);
         var reply = Call.JsonLines(output).LastOrDefault(e => (string?)e["event"] == "result")?["result"];
-        var u = reply?["usage"] as JsonObject;
         // The final event totals every step, thinking and cache hits included.
-        return new((string?)reply?["response"] ?? "", Usage: u == null ? null : new(
+        return new((string?)reply?["response"] ?? "", Usage: reply?["usage"] is not JsonObject u ? null : new(
             u["input_tokens"].Long(), u["output_tokens"].Long(), u["cache_read_tokens"].Long(),
             ThinkingTokens: u["thinking_tokens"].Long()));
     }

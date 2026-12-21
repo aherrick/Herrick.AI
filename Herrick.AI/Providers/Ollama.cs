@@ -68,7 +68,7 @@ internal sealed class OllamaServer(Route route) : LocalServer(route)
         {
             get
             {
-                if (last != null) last["message"] = new JsonObject { ["content"] = text.ToString() };
+                last?["message"] = new JsonObject { ["content"] = text.ToString() };
                 return last;
             }
         }

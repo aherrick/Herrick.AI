@@ -181,7 +181,7 @@ public class BatchTests : OfflineTest
             "Individual fallback keeps to allowPayAsYouGo and reports unavailable items without inference");
         var client = new HerrickAI(new() { OpenAI = Api() }, http);
         foreach (var bad in new[] { Array.Empty<BatchRequest>(), [requests[0], requests[0]],
-            Enumerable.Range(0, 1001).Select(i => new BatchRequest(i.ToString(), "prompt")).ToArray() })
+            [.. Enumerable.Range(0, 1001).Select(i => new BatchRequest(i.ToString(), "prompt"))] })
             await Assert.ThrowsAnyAsync<ArgumentException>(() => client.SubmitBatchAsync(bad));
         await Assert.ThrowsAnyAsync<ArgumentException>(() =>
             client.SubmitBatchAsync([new BatchRequest("large", new string('x', 16 * 1024 * 1024 + 1))]));

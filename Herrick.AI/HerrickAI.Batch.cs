@@ -10,7 +10,12 @@ namespace Herrick.AI;
 
 public sealed partial class HerrickAI
 {
-    const string BatchIdPattern = "^[A-Za-z0-9_-]{1,64}$";
+    [GeneratedRegex("^[A-Za-z0-9_-]{1,64}$")]
+    private static partial Regex BatchId();
+    [GeneratedRegex("^batches/[A-Za-z0-9_-]+$")]
+    private static partial Regex GeminiJobId();
+    [GeneratedRegex("^[A-Za-z0-9_-]+$")]
+    private static partial Regex JobId();
     // Native batch allowance is separate from live allowance, so its cooldowns are kept apart.
     readonly ConcurrentDictionary<string, DateTimeOffset> batchCooldowns = new();
     // Batches run one request at a time keep their results here, in this client only.
@@ -148,8 +153,8 @@ public sealed partial class HerrickAI
         if (job.Schema != schema.Json) throw new ArgumentException("Retrieve this job with the same output type used at submission.");
         var data = new Dictionary<string, T>();
         var results = await ReadBatchResultsAsync(job, (id, json) => data[id] = schema.Read<T>(json), ct);
-        return results.Select(r => new BatchResult<T>(r.Id,
-            r.Response == null ? null : new Result<T>(r.Response, data[r.Id]), r.Error)).ToArray();
+        return [.. results.Select(r => new BatchResult<T>(r.Id,
+            r.Response == null ? null : new Result<T>(r.Response, data[r.Id]), r.Error))];
     }
 
     async Task<IReadOnlyList<BatchResult>> ReadBatchResultsAsync(BatchJob job, Action<string, string>? read,
@@ -162,7 +167,7 @@ public sealed partial class HerrickAI
             var saved = IndividualResults(job);
             foreach (var item in saved)
                 if (item.Response is { } response) read?.Invoke(item.Id, response.AsJson());
-            return saved.ToArray();
+            return [.. saved];
         }
         var (api, batch, call) = BatchConnection(job);
         using var timeout = BatchTimeout(ct);
@@ -215,7 +220,7 @@ public sealed partial class HerrickAI
     {
         var inputs = requests.Take(1001).Select(item =>
         {
-            if (item == null || !Regex.IsMatch(item.Id ?? "", BatchIdPattern))
+            if (item == null || !BatchId().IsMatch(item.Id ?? ""))
                 throw new ArgumentException("Batch IDs must contain 1–64 letters, digits, underscores or hyphens.");
             var prompt = Prompt.From(item.Prompt, item.Images) with { Schema = schema };
             Validate(prompt);
@@ -242,10 +247,10 @@ public sealed partial class HerrickAI
     (ApiProvider Api, IBatchApi Batch, BatchCall Call) BatchConnection(BatchJob job)
     {
         ArgumentNullException.ThrowIfNull(job);
-        var pattern = job.Provider == "gemini" ? "^batches/[A-Za-z0-9_-]+$" : "^[A-Za-z0-9_-]+$";
-        if (!Regex.IsMatch(job.Id ?? "", pattern) || job.RequestIds is not { Count: > 0 and <= 1000 } ||
+        var jobId = job.Provider == "gemini" ? GeminiJobId() : JobId();
+        if (!jobId.IsMatch(job.Id ?? "") || job.RequestIds is not { Count: > 0 and <= 1000 } ||
             job.RequestIds.Distinct().Count() != job.RequestIds.Count ||
-            job.RequestIds.Any(id => !Regex.IsMatch(id ?? "", BatchIdPattern)))
+            job.RequestIds.Any(id => !BatchId().IsMatch(id ?? "")))
             throw new ArgumentException("Invalid batch handle.");
         var connection = connections.FirstOrDefault(c => c.Route.Mode == "api" && c.Route.Provider == job.Provider &&
                 c.Route.Account == job.Account)

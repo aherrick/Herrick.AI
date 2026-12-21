@@ -37,6 +37,7 @@
     //   "effort": "medium"
     // }
   },
+  // "chatgpt": { "model": "chatgpt", "extension": "C:\\code\\Herrick.AI\\EdgeChat" },
   "claude": {
     "model": "claude-opus-5-5",
     "effort": "low",

@@ -26,6 +26,18 @@ public class SettingsTests : OfflineTest
     public void TheSampleSettingsLoad() => _ = new HerrickAI(Settings.Load(Path.Combine(AppContext.BaseDirectory, "ai.json")));
 
     [Fact]
+    public async Task ChatGPTIsAPlanInEdge()
+    {
+        var settings = Settings.Load(Write("""
+            { "chatgpt": { "model": "chatgpt", "extension": "C:\\EdgeChat\\Extension" } }
+            """));
+        var route = (await new HerrickAI(settings).GetAvailabilityAsync()).Single().Route;
+        Assert.True(route is { Id: "chatgpt-browser", Provider: "chatgpt", Mode: "browser", Model: "chatgpt",
+            PayAsYouGo: false, Home: "C:\\EdgeChat\\Extension" },
+            "ChatGPT answers in Edge through the extension in its folder, and never bills as an API would");
+    }
+
+    [Fact]
     public async Task PlansGoFirstInFileOrderThenPayAsYouGo()
     {
         var attempts = await Skips(new(Settings.Load(Write("""
@@ -217,6 +229,9 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"openai":{"model":"a","api":{}}}""", "Require an API key")]
     [InlineData("""{"openai":{"model":"a","api":{"key":" "}}}""", "Reject a blank API key")]
     [InlineData("""{"gemini":{"model":"a"}}""", "Require a cli or api")]
+    [InlineData("""{"chatgpt":{"model":"chatgpt"}}""", "Require ChatGPT's extension folder")]
+    [InlineData("""{"chatgpt":{"model":"chatgpt","extension":" "}}""", "Reject a blank extension folder")]
+    [InlineData("""{"chatgpt":{"model":"chatgpt","extension":"x","cli":{}}}""", "Reject a cli for ChatGPT in Edge")]
     [InlineData("""{"gemini":{"model":"a","cli":{"enabld":false}}}""", "Reject misspelled setting")]
     [InlineData("""{"gemini":{"model":"a","enabled":false,"cli":{}}}""", "Reject removed provider enabled setting")]
     [InlineData("""{"gemini":{"model":"a","cli":{"enabled":true}}}""", "Reject removed cli enabled setting")]

@@ -15,6 +15,7 @@ artifacts/
 
 # Local configuration and credentials
 *.local.json
+EdgeChat/pair.js
 .env
 .env.*
 !.env.example

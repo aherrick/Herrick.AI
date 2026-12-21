@@ -4,7 +4,7 @@ namespace Herrick.AI;
 
 internal sealed class TextLog(string? directory, Func<DateTimeOffset> now)
 {
-    static readonly object Gate = new();
+    static readonly Lock Gate = new();
     // A ${NAME} that isn't set leaves the folder empty, which means the usual one.
     readonly string folder = string.IsNullOrWhiteSpace(directory) ? Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Herrick.AI", "logs") : directory;

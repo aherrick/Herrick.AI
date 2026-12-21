@@ -49,7 +49,7 @@ public sealed partial class HerrickAI
         ArgumentNullException.ThrowIfNull(settings);
         this.settings = settings;
         this.pool = pool;
-        connections = settings.Routes().Select(route => pool.GetOrAdd(route, r => new Connection(Provider.Create(r)))).ToArray();
+        connections = [.. settings.Routes().Select(route => pool.GetOrAdd(route, r => new Connection(Provider.Create(r))))];
         this.http = http;
         FetchQuota = settings.FetchQuota;
         if (settings.LogToFile) file = new TextLog(Variables.Expand(settings.LogDirectory), () => Now);
@@ -176,10 +176,10 @@ public sealed partial class HerrickAI
         var requestId = NewId();
         await Task.WhenAll(connections.Where(c => ConfigSkip(c.Route) == null)
             .Select(c => CheckQuotaAsync(c, requestId, refresh, ct)));
-        return connections.Select(c => new Availability(c.Route, Unavailable(c) ?? "available",
+        return [.. connections.Select(c => new Availability(c.Route, Unavailable(c) ?? "available",
             Wait(c)?.Until, c.Limits ?? [], c.CheckedAt,
             c.Route.MonthlyBudget == null ? null : SpentThisMonth?.Invoke(c.Route),
-            c.Route.MonthlyBudget == null ? null : c.Route.BudgetMonth(Clock).End)).ToArray();
+            c.Route.MonthlyBudget == null ? null : c.Route.BudgetMonth(Clock).End))];
     }
 
     // With a stream, the answer's text is passed to it as it arrives.
@@ -217,7 +217,7 @@ public sealed partial class HerrickAI
         foreach (var connection in billed)
             if (await TryAsync(connection, null) is { } result) return result;
         ct.ThrowIfCancellationRequested();
-        throw new UnavailableException(attempts.ToArray());
+        throw new UnavailableException([.. attempts]);
 
         // An answer, or null to move on. With a list to defer to, a connection that would bill goes there instead.
         async Task<Result?> TryAsync(Connection connection, List<Connection>? defer)
@@ -294,7 +294,7 @@ public sealed partial class HerrickAI
                     read(clean.Text);
                 }
                 Report("ok", usage: reply.Usage, model: reply.Model, repair: clean?.Repair);
-                return new Result(reply.Text, route, reply.Model ?? route.Model, attempts.ToArray(),
+                return new Result(reply.Text, route, reply.Model ?? route.Model, [.. attempts],
                     repair => file?.Write(requestId, "json", new { repair }), clean);
             }
             catch (Miss miss)
@@ -321,7 +321,7 @@ public sealed partial class HerrickAI
                 connection.CoolDown(Later, status);
                 Report(status);
             }
-            if (wrote) throw new UnavailableException(attempts.ToArray());
+            if (wrote) throw new UnavailableException([.. attempts]);
             return null;
         }
     }

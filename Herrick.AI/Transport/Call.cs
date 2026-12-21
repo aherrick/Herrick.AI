@@ -63,12 +63,16 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
 
     // ---- Prompt ----
 
-    /// <summary>The whole prompt as plain text: instructions first, then the text, then the schema if there is one.</summary>
+    /// <summary>
+    /// The whole prompt as plain text: instructions first, then the text with a note where each image goes, then the
+    /// schema if there is one.
+    /// </summary>
     public string TextPrompt()
     {
         var text = new StringBuilder();
         if (prompt.Instructions is { } instructions) text.AppendLine(instructions).AppendLine();
-        foreach (var part in prompt.Parts) text.AppendLine(part.Value);
+        var images = 0;
+        foreach (var part in prompt.Parts) text.AppendLine(part.Value ?? $"[Attached image {++images}]");
         if (prompt.Schema != null) text.AppendLine(SchemaInstruction).AppendLine(prompt.Schema);
         return text.ToString();
     }

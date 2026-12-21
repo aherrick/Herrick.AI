@@ -155,12 +155,12 @@ public sealed class HerrickDesktop
             response.EnsureSuccessStatusCode();
             var connections = await response.Content.ReadFromJsonAsync<Reading[]>(Json, ct) ?? [];
             // An older Desktop doesn't say which day a budget starts over, which was always the 1st.
-            return connections.Select(c => new Availability(
+            return [.. connections.Select(c => new Availability(
                 new Route(c.Provider, c.Mode, c.Model, c.Effort, c.AllowPayAsYouGo, Price: c.Price,
                     MonthlyBudget: c.MonthlyBudget, ReservePercent: c.ReservePercent, BudgetResetsOn: c.BudgetResetsOn ?? 1)
                     { Account = c.Account ?? 1 },
                 c.Status, c.RetryAt, c.Limits ?? [], c.CheckedAt, c.MonthlyBudget == null ? null : c.SpentThisMonth,
-                c.MonthlyBudget == null ? null : c.BudgetResetsAt)).ToArray();
+                c.MonthlyBudget == null ? null : c.BudgetResetsAt))];
         }
     }
 

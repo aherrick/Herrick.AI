@@ -3,8 +3,9 @@ using System.Text.Json.Nodes;
 namespace Herrick.AI.Providers;
 
 /// <summary>
-/// One connection's protocol: a prompt in, a reply out, nothing remembered. The client keeps cooldowns and
-/// allowances, so providers hold no state, apart from what never changes, such as how much a Claude model can write.
+/// One connection's protocol: a prompt in, a reply out. The client keeps cooldowns and allowances, so providers hold no
+/// state, apart from what never changes, such as how much a Claude model can write. ChatGPT also keeps the chat its
+/// next prompt continues.
 /// Optional abilities: <see cref="IQuotaCheck"/> and <see cref="IBatchApi"/>.
 /// </summary>
 internal abstract class Provider(Route route)
@@ -36,6 +37,7 @@ internal abstract class Provider(Route route)
         ("grok", "api") => new GrokApi(route),
         ("grok", "cli") => new GrokCli(route),
         ("copilot", "cli") => new CopilotCli(route),
+        ("chatgpt", "browser") => new ChatGPTBrowser(route),
         ("azureFoundry", "api") => new AzureFoundryApi(route),
         ("openaiCompatible", "api") => new OpenAICompatibleApi(route),
         ("ollama", "local") => new OllamaServer(route),

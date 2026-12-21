@@ -7,11 +7,11 @@ namespace Herrick.AI;
 
 /// <summary>
 /// Your connections and limits, usually read from ai.json. What you have already paid for goes first, in the order
-/// written: providers' clis top to bottom, and local models. APIs come after them, in the same order, and each api in
-/// the file may spend. Leave a provider or connection out to never use it. A cli or api may be a list, one for each
-/// account, such as two Claude plans.
+/// written: providers' clis and browsers top to bottom, and local models. APIs come after them, in the same order,
+/// and each api in the file may spend. Leave a provider or connection out to never use it. A cli or api may be a list,
+/// one for each account, such as two Claude plans.
 /// </summary>
-public sealed class Settings
+public sealed partial class Settings
 {
     // ai.json is written by hand, so it may explain itself in comments.
     static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
@@ -110,6 +110,8 @@ public sealed class Settings
     public ProviderSettings? Claude { get; init => field = Add("claude", value); }
     /// <summary>GitHub Copilot: the Copilot CLI signed in to a Copilot plan. CLI only.</summary>
     public ProviderSettings? Copilot { get; init => field = Add("copilot", value); }
+    /// <summary>ChatGPT: chatgpt.com in your own Edge, through the EdgeChat extension. Browser only.</summary>
+    public ChatGPTSettings? ChatGPT { get; init => field = Add("chatgpt", value); }
     /// <summary>Azure AI Foundry: a deployment's OpenAI-compatible API. API only.</summary>
     public ProviderSettings? AzureFoundry { get; init => field = Add("azureFoundry", value); }
     /// <summary>
@@ -132,6 +134,10 @@ public sealed class Settings
     LocalModelSettings Add(string name, LocalModelSettings? local) =>
         Add(name, local ?? throw new ArgumentException($"Give {name} a model."), _ => local.Routes(name));
 
+    ChatGPTSettings Add(string name, ChatGPTSettings? chatgpt) =>
+        Add(name, chatgpt ?? throw new ArgumentException($"Give {name} a model and an extension."),
+            _ => chatgpt.Routes(name));
+
     T Add<T>(string name, T provider, Func<Settings, Route[]> routes)
     {
         if (providers.Any(p => p.Name == name))
@@ -142,7 +148,7 @@ public sealed class Settings
 
     // API keys named as ${NAME} are taken out of a CLI's environment, so it uses its own sign-in.
     internal IReadOnlyList<string> KeyVariables =>
-        keyVariables ??= Routes().SelectMany(route => Variables.Names(route.Key)).Distinct().ToArray();
+        keyVariables ??= [.. Routes().SelectMany(route => Variables.Names(route.Key)).Distinct()];
 
     internal IReadOnlyList<Route> Routes()
     {
@@ -161,11 +167,13 @@ public sealed class Settings
         if (route.Model.Equals("auto", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException($"Name the model {id} should use. \"auto\" is no longer supported.");
         // Effort reaches CLI arguments, so it must be a plain word.
-        if (route.Effort is { } effort && !Regex.IsMatch(effort, "^[a-z0-9_-]+$") || route.MonthlyBudget < 0 ||
+        if (route.Effort is { } effort && !PlainWord().IsMatch(effort) || route.MonthlyBudget < 0 ||
             route.Price is { } price && (price.Input < 0 || price.Output < 0 || price.CachedInput < 0))
             throw new ArgumentException($"Invalid configuration for {id}.");
         if (route.Mode == "api" && string.IsNullOrWhiteSpace(route.Key))
             throw new ArgumentException($"Give {id} a key, such as \"key\": \"${{MY_API_KEY}}\".");
+        if (route.Mode == "browser" && string.IsNullOrWhiteSpace(route.Home))
+            throw new ArgumentException($"Give {id} the folder of the EdgeChat extension you loaded in Edge.");
         if (route.Workspace != null && route.Provider != "claude")
             throw new ArgumentException($"{id} has a workspace, which only Claude's api takes.");
         // Gemini's CLI keeps one Google sign-in per computer, in the system's keyring, so no folder holds another.
@@ -186,6 +194,11 @@ public sealed class Settings
         return route;
     }
 
+    [GeneratedRegex("^[a-z0-9_-]+$")]
+    private static partial Regex PlainWord();
+    [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
+    private static partial Regex VariableName();
+
     // Herrick.AI 1 settings, and what replaced each, so an old ai.json says exactly what to change.
     static void Outdated(JsonElement element, string path, List<string> changes)
     {
@@ -195,7 +208,7 @@ public sealed class Settings
             var at = path.Length == 0 ? property.Name : path + "." + property.Name;
             // A variable's name is safe to repeat. Anything else, such as a key put there by mistake, is not.
             var name = property.Value.ValueKind == JsonValueKind.String &&
-                Regex.IsMatch(property.Value.GetString()!, "^[A-Za-z_][A-Za-z0-9_]*$") ? property.Value.GetString() : "NAME";
+                VariableName().IsMatch(property.Value.GetString()!) ? property.Value.GetString() : "NAME";
             var change = property.Name.ToLowerInvariant() switch
             {
                 "allowmetered" => "rename it to allowPayAsYouGo",
@@ -239,7 +252,7 @@ public sealed record ProviderSettings(string Model, string? Effort = null,
             api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
             Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget,
             BudgetResetsOn: api.BudgetResetsOn ?? 1) { Account = i + 1, Key = api.Key, Workspace = api.Workspace });
-        return clis.Concat(apis).Select(Settings.Valid).ToArray();
+        return [.. clis.Concat(apis).Select(Settings.Valid)];
     }
 }
 
@@ -274,7 +287,8 @@ sealed class OneOrMore<T> : JsonConverter<IReadOnlyList<T>> where T : class
 /// <param name="Home">
 /// The folder the CLI keeps its sign-in in, for another plan than the usual one, such as a second Claude plan. Sign in
 /// to it once with the CLI's own variable set to it: CLAUDE_CONFIG_DIR for Claude Code, CODEX_HOME for Codex, GROK_HOME
-/// for Grok or COPILOT_HOME for Copilot. Gemini's CLI has one sign-in per computer. It may hold ${NAME}.
+/// for Grok or COPILOT_HOME for Copilot. Gemini's CLI has one sign-in per computer. It may hold ${NAME}. Without a
+/// home, the CLI uses its usual sign-in, or the folder its variable names when the app was started with it set.
 /// </param>
 public sealed record CliSettings(string? CliPath = null, string? Model = null, string? Effort = null,
     int? ReservePercent = null, bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null,
@@ -316,4 +330,20 @@ public sealed record ApiSettings(string Key, string? Endpoint = null, string? Mo
 public sealed record LocalModelSettings(string Model, string? Endpoint = null, string? CliPath = null)
 {
     internal Route[] Routes(string name) => [Settings.Valid(new(name, "local", Model, CliPath: CliPath, Endpoint: Endpoint))];
+}
+
+/// <summary>ChatGPT at chatgpt.com in your own Edge, through the EdgeChat extension, one prompt at a time.</summary>
+/// <param name="Model">The name its answers are reported with, such as "chatgpt". The page uses its own model.</param>
+/// <param name="Extension">
+/// The EdgeChat extension's folder, the one loaded unpacked in edge://extensions. Herrick.AI writes its pair.js secret
+/// there if it's missing. It may hold ${NAME}.
+/// </param>
+/// <param name="NewChat">
+/// True to start a new chat for each prompt. Otherwise each prompt continues the chat the last answer came from, and
+/// the one after a prompt that goes wrong starts a new chat.
+/// </param>
+public sealed record ChatGPTSettings(string Model, string Extension, bool NewChat = false)
+{
+    internal Route[] Routes(string name) =>
+        [Settings.Valid(new(name, "browser", Model) { Home = Extension, NewChat = NewChat })];
 }

@@ -162,8 +162,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
         {
             get
             {
-                if (message != null)
-                    message["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text.ToString() });
+                message?["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text.ToString() });
                 return message;
             }
         }
@@ -207,7 +206,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
     {
         var id = job["id"]?.ToString() ?? throw new JsonException("Missing batch ID.");
         var rows = await call.LinesAsync("messages/batches/" + Uri.EscapeDataString(id) + "/results", ct);
-        return rows.Select(row =>
+        return [.. rows.Select(row =>
         {
             var key = row["custom_id"]?.ToString() ?? throw new JsonException("Missing result ID.");
             var result = row["result"];
@@ -215,7 +214,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
                 ? new BatchReply(key, result["message"], null)
                 : new BatchReply(key, null, result?["error"]?["error"]?["type"]?.ToString() ??
                     result?["type"]?.ToString() ?? "unknown error");
-        }).ToArray();
+        })];
     }
 }
 

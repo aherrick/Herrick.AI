@@ -92,8 +92,7 @@ public class QuotaTests : OfflineTest
             var fallback = new HerrickAI(new()
             {
                 OpenAI = Cli(), Grok = Cli(), LogToFile = true, LogDirectory = Path.Combine(Folder, "quota-preflight")
-            });
-            fallback.OnAttemptStarting = r => started.Add(r.Id);
+            }) { OnAttemptStarting = r => started.Add(r.Id) };
             var result = await fallback.QueryAsync("prompt");
             Assert.True(fallback.FetchQuota && result.Provider == "grok" &&
                 started.SequenceEqual(["grok-cli"]) &&

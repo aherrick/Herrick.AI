@@ -33,7 +33,7 @@ internal sealed class TypedSchema
                 if (node is JsonObject obj && obj["properties"] is JsonObject properties)
                 {
                     obj["additionalProperties"] = false;
-                    obj["required"] = new JsonArray(properties.Select(p => (JsonNode?)JsonValue.Create(p.Key)).ToArray());
+                    obj["required"] = new JsonArray([.. properties.Select(p => (JsonNode?)JsonValue.Create(p.Key))]);
                 }
                 return node;
             }

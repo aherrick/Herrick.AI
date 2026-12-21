@@ -38,12 +38,15 @@ Gemini answers first. If it fails or runs out, Ollama answers. Create one client
 | `openai` | Codex, or the OpenAI API | `winget install OpenAI.Codex`, then `codex login` |
 | `claude` | Claude Code, or the Claude API | `winget install Anthropic.ClaudeCode`, then `claude auth login` |
 | `copilot` | Copilot CLI | `winget install GitHub.Copilot`, then `copilot login` |
+| `chatgpt` | chatgpt.com in your own Edge, through the [EdgeChat](https://github.com/aherrick/Herrick.AI/tree/main/EdgeChat) extension | Sign in at chatgpt.com in Edge, and load the `EdgeChat` folder unpacked |
 | `azureFoundry` | Your Azure AI Foundry deployment | An API key and endpoint |
 | `openaiCompatible` | Any API that works like OpenAI's, such as OpenRouter, DeepSeek, Groq or Mistral | An API key and its base URL |
 | `foundryLocal` | A model on this computer | `winget install Microsoft.FoundryLocal`, then `foundry run <model>` |
 | `ollama` | A model on this computer | `winget install -e --id Ollama.Ollama`, then `ollama run <model>` |
 
 Give each provider a `model`. Add `"cli": {}` to use its CLI on your plan, and an `api` to use its API with your key. Foundry Local and Ollama need only the `model`, and cost nothing.
+
+ChatGPT needs that folder too: `"chatgpt": { "model": "chatgpt", "extension": "C:\\code\\Herrick.AI\\EdgeChat" }`. Its prompts go one at a time to the same chat, in a background tab, and a new chat starts after one goes wrong. Add `"newChat": true` to start a new chat for every prompt.
 
 ### More than one account
 
@@ -53,7 +56,7 @@ Make `cli` a list, one for each plan, and give each one after the first a `home`
 "claude": { "model": "claude-opus-5-5", "cli": [{}, { "home": "${USERPROFILE}\\.claude-2" }] }
 ```
 
-Sign in there once: `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-2"; claude auth login`. Codex uses `CODEX_HOME`, Grok `GROK_HOME` and Copilot `COPILOT_HOME`. Gemini has one sign-in per computer. An `api` can be a list of keys too.
+Sign in there once: `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-2"; claude auth login`. Codex uses `CODEX_HOME`, Grok `GROK_HOME` and Copilot `COPILOT_HOME`. A `cli` with no `home` uses the usual sign-in, or the folder that variable names where your app starts. Gemini has one sign-in per computer. An `api` can be a list of keys too.
 
 ## How it chooses
 

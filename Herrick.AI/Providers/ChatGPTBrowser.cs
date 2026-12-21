@@ -1,0 +1,160 @@
+using System.Net;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Herrick.AI.Providers;
+
+/// <summary>
+/// ChatGPT at chatgpt.com in your own Edge, through the EdgeChat extension. Herrick.AI listens on 127.0.0.1:51749, the
+/// extension connects, and each proves to the other that it knows the secret in the extension's pair.js. Each prompt
+/// opens a background tab on the chat the last answer came from, or on a new chat, where its images are attached and
+/// its text sent, and the answer is read off the page.
+/// </summary>
+internal sealed class ChatGPTBrowser(Route route) : Provider(route)
+{
+    // One Edge and one chat at a time, whichever route asks.
+    static readonly SemaphoreSlim Chat = new(1, 1);
+    static readonly Lock Starting = new();
+    static HttpListener? listener;
+    static byte[] secret = [];
+    static WebSocket? edge;
+    // The chat the last answer came from, which the next prompt continues. A prompt that goes wrong forgets it, so
+    // the next one starts a new chat instead of trying that one again.
+    string? chat;
+
+    public override async Task<Reply> SendAsync(Call call, CancellationToken ct)
+    {
+        Listen(call);
+        var id = Guid.NewGuid().ToString();
+        // Each image is attached as a file, numbered as the text's note for it is. The extension stops waiting a little
+        // before this call does, so it can say why.
+        var images = await Task.WhenAll(call.Prompt.Parts.Select(part => part.ImagePath).OfType<string>()
+            .Select(async (path, i) => new
+            {
+                name = $"{i + 1}-{Path.GetFileName(path)}", type = Call.Mime(path),
+                data = Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))
+            }));
+        await Chat.WaitAsync(ct);
+        try
+        {
+            var socket = await ConnectedAsync(call, ct);
+            await SendTextAsync(socket, JsonSerializer.Serialize(new
+            {
+                id, question = call.TextPrompt(), images, timeoutSeconds = (int)call.Timeout.TotalSeconds,
+                chat = Route.NewChat ? null : chat
+            }), ct);
+            chat = null;
+            // Pings come until the answer, or why there's none. Anything else is passed over.
+            while (true)
+            {
+                var text = await ReadTextAsync(socket, ct);
+                if (text == "ping" || JsonNode.Parse(text) is not { } message || (string?)message["id"] != id) continue;
+                if ((string?)message["error"] is { } error) throw new Miss(error, call.Later);
+                if ((string?)message["answer"] is not { } answer) continue;
+                chat = (string?)message["chat"];
+                return new(answer);
+            }
+        }
+        catch (WebSocketException)
+        {
+            throw new Miss("Edge disconnected", call.Later);
+        }
+        finally { Chat.Release(); }
+    }
+
+    // From the first prompt on, with the secret in the extension's pair.js, which is made there if it's missing.
+    void Listen(Call call)
+    {
+        lock (Starting)
+        {
+            if (listener != null) return;
+            var pair = Path.Combine(Home ?? throw new Miss("extension folder unavailable"), "pair.js");
+            if (!File.Exists(pair))
+                File.WriteAllText(pair, $"const secret = '{Convert.ToHexString(RandomNumberGenerator.GetBytes(32))}';");
+            secret = Encoding.UTF8.GetBytes(File.ReadAllText(pair).Split('\'')[1]);
+            var server = new HttpListener { Prefixes = { "http://127.0.0.1:51749/" } };
+            try { server.Start(); }
+            catch (HttpListenerException)
+            {
+                server.Close();
+                throw new Miss("port 51749 in use", call.Later);
+            }
+            listener = server;
+            _ = AcceptAsync(server);
+        }
+    }
+
+    // The extension tries to connect every 30 seconds, and at once when its icon is clicked.
+    static async Task<WebSocket> ConnectedAsync(Call call, CancellationToken ct)
+    {
+        for (var second = 0; second < 90; second++)
+        {
+            if (edge is { State: WebSocketState.Open } socket) return socket;
+            await Task.Delay(1000, ct);
+        }
+        throw new Miss("EdgeChat not connected", call.Later);
+    }
+
+    // Each connection that proves it's the extension takes the place of any before it.
+    static async Task AcceptAsync(HttpListener server)
+    {
+        while (true) _ = PairAsync(await server.GetContextAsync());
+    }
+
+    // From an extension, and each side proves it knows the secret with an HMAC of a nonce. No one waits for this, so a
+    // connection that goes wrong is dropped.
+    static async Task PairAsync(HttpListenerContext context)
+    {
+        WebSocket? socket = null;
+        try
+        {
+            if (!context.Request.IsWebSocketRequest || context.Request.Url?.AbsolutePath != "/edge" ||
+                context.Request.Headers["Origin"]?.StartsWith("chrome-extension://", StringComparison.Ordinal) != true)
+            {
+                context.Response.StatusCode = 403;
+                context.Response.Close();
+                return;
+            }
+            socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            await SendTextAsync(socket, nonce, timeout.Token);
+            if ((await ReadTextAsync(socket, timeout.Token)).Split('.') is not [var client, var proof] ||
+                proof != Sign("client" + nonce + client))
+            {
+                socket.Abort();
+                return;
+            }
+            await SendTextAsync(socket, Sign("server" + nonce + client), timeout.Token);
+            Interlocked.Exchange(ref edge, socket)?.Abort();
+        }
+        catch (Exception e) when (e is WebSocketException or HttpListenerException or OperationCanceledException
+            or IOException)
+        {
+            socket?.Abort();
+        }
+    }
+
+    static string Sign(string text) => Convert.ToHexString(HMACSHA256.HashData(secret, Encoding.UTF8.GetBytes(text)));
+
+    static Task SendTextAsync(WebSocket socket, string text, CancellationToken ct) =>
+        socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, ct);
+
+    static async Task<string> ReadTextAsync(WebSocket socket, CancellationToken ct)
+    {
+        using var data = new MemoryStream();
+        var buffer = new byte[16 * 1024];
+        WebSocketReceiveResult part;
+        do
+        {
+            part = await socket.ReceiveAsync(buffer, ct);
+            if (part.MessageType != WebSocketMessageType.Text) throw new WebSocketException("Edge closed the connection.");
+            data.Write(buffer, 0, part.Count);
+            if (data.Length > 4_000_000) throw new IOException("The answer is over 4 MB.");
+        } while (!part.EndOfMessage);
+        return Encoding.UTF8.GetString(data.ToArray());
+    }
+}

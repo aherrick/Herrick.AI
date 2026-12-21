@@ -6,7 +6,7 @@ namespace Herrick.AI;
 
 /// <summary>One configured connection: a provider's CLI or API, or a model server on this machine.</summary>
 /// <param name="Provider">The provider's name in the settings, such as "claude" or "ollama".</param>
-/// <param name="Mode">"cli" for a CLI signed in to your plan, "api" for a cloud API, or "local" for a model server on this machine.</param>
+/// <param name="Mode">"cli" for a CLI signed in to your plan, "browser" for ChatGPT in Edge, "api" for a cloud API, or "local" for a model server on this machine.</param>
 /// <param name="Model">The model it asks for.</param>
 /// <param name="Effort">The reasoning level it asks for, or null for the provider's default.</param>
 /// <param name="AllowPayAsYouGo">True when it may spend money: an API, or a plan's paid overage once the plan runs out.</param>
@@ -35,8 +35,8 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
     public string Id => Mode == "local" ? Provider : Account > 1 ? $"{Provider}-{Mode}-{Account}" : $"{Provider}-{Mode}";
 
     /// <summary>
-    /// The folder a CLI keeps its sign-in in, for another plan than the usual one, or null for the usual one. It may
-    /// hold ${NAME}.
+    /// The folder a CLI keeps its sign-in in, for another plan than the usual one, or null for the usual one. For
+    /// ChatGPT in Edge, the extension's folder, which holds the secret they pair with. It may hold ${NAME}.
     /// </summary>
     public string? Home { get; init; }
 
@@ -70,6 +70,9 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
 
     /// <summary>Claude's API only: the workspace a key that isn't scoped to one uses. It may hold ${NAME}.</summary>
     internal string? Workspace { get; init; }
+
+    /// <summary>ChatGPT in Edge only: true to start a new chat for each prompt, instead of continuing the last one.</summary>
+    internal bool NewChat { get; init; }
 }
 
 /// <summary>A model's price in US dollars per million tokens, for the costs a provider doesn't report.</summary>
@@ -129,7 +132,7 @@ public enum LimitUnit
 /// <param name="Remaining">How much is left, in <paramref name="Unit"/>.</param>
 /// <param name="Unit">What it counts.</param>
 /// <param name="ResetsAt">When it starts over, if the provider said.</param>
-public sealed record Limit(string Name, double Remaining, LimitUnit Unit, DateTimeOffset? ResetsAt = null)
+public sealed partial record Limit(string Name, double Remaining, LimitUnit Unit, DateTimeOffset? ResetsAt = null)
 {
     // Credits pay for overage. Running out of them does not close the plan's own windows.
     internal bool Exhausted => Unit != LimitUnit.Credits && Remaining <= 0;
@@ -140,13 +143,16 @@ public sealed record Limit(string Name, double Remaining, LimitUnit Unit, DateTi
         : length.TotalMinutes % 60 == 0 ? $"{length.TotalHours:0}-hour"
         : $"{length.TotalMinutes:0}-minute";
 
+    [GeneratedRegex(@"(\d+(?:\.\d+)?)(ms|d|h|m|s)")]
+    private static partial Regex DelayPart();
+
     // Providers report a reset as a time, or as a delay such as 1m20s or 500ms.
     internal static DateTimeOffset? ParseReset(string? value, DateTimeOffset now)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
         if (DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time))
             return time;
-        var parts = Regex.Matches(value, @"(\d+(?:\.\d+)?)(ms|d|h|m|s)");
+        var parts = DelayPart().Matches(value);
         if (parts.Count == 0 || string.Concat(parts.Select(m => m.Value)) != value) return null;
         var seconds = parts.Sum(m => double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) *
             (m.Groups[2].Value switch { "ms" => .001, "s" => 1, "m" => 60, "h" => 3600, _ => 86400 }));
@@ -178,7 +184,7 @@ public sealed record Availability(Route Route, string Status, DateTimeOffset? Re
 /// <param name="Status">"ok", or the reason for the skip or failure.</param>
 /// <param name="Skipped">True when nothing was sent, as when an allowance is used up.</param>
 /// <param name="Provider">The connection's provider, such as "claude".</param>
-/// <param name="Mode">"cli", "api" or "local", or "batch" for batch work.</param>
+/// <param name="Mode">"cli", "browser", "api" or "local", or "batch" for batch work.</param>
 /// <param name="Model">The model that answered, as reported, or else the one asked for.</param>
 /// <param name="Effort">The reasoning level asked for.</param>
 /// <param name="PayAsYouGo">True when this attempt could be charged: an API, or a plan's paid overage.</param>
