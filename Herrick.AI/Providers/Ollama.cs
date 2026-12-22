@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Providers;
@@ -50,17 +49,12 @@ internal sealed class OllamaServer(Route route) : LocalServer(route)
     /// <summary>A streamed reply: a line for each piece of its text, and a last line with its finish and counts.</summary>
     sealed class Lines : Streamed
     {
-        readonly StringBuilder text = new();
         JsonObject? last;
 
         public override void Read(JsonNode e, Call call)
         {
             if (e["error"] != null) throw new Miss("stream error", call.Later);
-            if ((string?)e["message"]?["content"] is { } piece)
-            {
-                text.Append(piece);
-                call.Write(piece);
-            }
+            if ((string?)e["message"]?["content"] is { } piece) Add(piece, call);
             last = e as JsonObject;
         }
 
@@ -68,7 +62,7 @@ internal sealed class OllamaServer(Route route) : LocalServer(route)
         {
             get
             {
-                last?["message"] = new JsonObject { ["content"] = text.ToString() };
+                last?["message"] = new JsonObject { ["content"] = Text.ToString() };
                 return last;
             }
         }

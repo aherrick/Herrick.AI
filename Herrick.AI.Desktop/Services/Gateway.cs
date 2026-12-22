@@ -12,12 +12,9 @@ namespace Herrick.AI.Desktop.Services;
 /// </summary>
 sealed class Gateway : IDisposable
 {
-    /// <summary>The header an app sends its own ai.json in, as one line of JSON.</summary>
-    public const string SettingsHeader = "X-Herrick-Settings";
     /// <summary>The app whose request is being answered, from its X-Herrick-App header.</summary>
     public static readonly AsyncLocal<string?> App = new();
 
-    readonly string settingsPath;
     readonly ConcurrentDictionary<string, HerrickAI> apps = new();
     readonly FileSystemWatcher watcher;
     readonly System.Threading.Timer quiet;
@@ -28,7 +25,7 @@ sealed class Gateway : IDisposable
 
     public Gateway(string settingsPath, UsageDb db)
     {
-        this.settingsPath = settingsPath;
+        SettingsPath = settingsPath;
         read = File.ReadAllText(settingsPath);
         Client = new HerrickAI(Settings.Parse(read))
         {
@@ -47,20 +44,23 @@ sealed class Gateway : IDisposable
         watcher.EnableRaisingEvents = true;
     }
 
-    public string SettingsPath => settingsPath;
+    public string SettingsPath { get; }
     /// <summary>The client for the Desktop's own ai.json.</summary>
     public HerrickAI Client { get; private set; }
 
     /// <summary>Raised after ai.json is saved and read: with null when it applied, or with why it didn't.</summary>
     public event Action<Exception?>? SettingsSaved;
 
-    /// <summary>The client for the ai.json a request carries, or the Desktop's own when it carries none.</summary>
+    /// <summary>
+    /// The client for the ai.json a request carries, as one line of JSON in its X-Herrick-Settings header, or the
+    /// Desktop's own when it carries none.
+    /// </summary>
     /// <exception cref="System.Text.Json.JsonException">The app's ai.json isn't valid settings. The message says why.</exception>
     /// <exception cref="ArgumentException">The app's ai.json can't be used, such as an AI with neither cli nor api. The
     /// message says why.</exception>
     public HerrickAI For(HttpRequest request)
     {
-        if (request.Headers[SettingsHeader].ToString() is not { Length: > 0 } json) return Client;
+        if (request.Headers["X-Herrick-Settings"].ToString() is not { Length: > 0 } json) return Client;
         // An app sends the same settings every time, so each version is read once. One that keeps changing them can't
         // fill the memory with clients.
         if (apps.Count > 100) apps.Clear();
@@ -76,7 +76,7 @@ sealed class Gateway : IDisposable
         lock (applying)
         {
             string text;
-            try { text = File.ReadAllText(settingsPath); }
+            try { text = File.ReadAllText(SettingsPath); }
             catch (Exception e)
             {
                 // The editor may still be writing or replacing it, so it tries again for a few seconds.

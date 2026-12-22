@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -17,18 +16,13 @@ internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
     /// <summary>A streamed answer: each event is a piece of the response, and the last has its finish and counts.</summary>
     sealed class ContentStream : Streamed
     {
-        readonly StringBuilder text = new();
         JsonObject? last;
 
         public override void Read(JsonNode e, Call call)
         {
             if (e["error"] != null) throw new Miss((string?)e["error"]?["status"] ?? "stream error", call.Later);
             foreach (var part in e["candidates"]?[0]?["content"]?["parts"] as JsonArray ?? [])
-                if (part?["thought"]?.GetValue<bool>() != true && (string?)part?["text"] is { } piece)
-                {
-                    text.Append(piece);
-                    call.Write(piece);
-                }
+                if (part?["thought"]?.GetValue<bool>() != true && (string?)part?["text"] is { } piece) Add(piece, call);
             last = e as JsonObject;
         }
 
@@ -37,7 +31,7 @@ internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
             get
             {
                 if (last?["candidates"]?[0] is JsonObject candidate)
-                    candidate["content"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = text.ToString() }) };
+                    candidate["content"] = new JsonObject { ["parts"] = new JsonArray(new JsonObject { ["text"] = Text.ToString() }) };
                 return last;
             }
         }

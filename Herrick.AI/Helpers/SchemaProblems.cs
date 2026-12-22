@@ -30,15 +30,10 @@ internal static class SchemaProblems
     {
         var answer = JsonNode.Parse(json);
         // The quick check, and only for an answer that fails it, the slower one that names each problem.
-        if (!schema.Evaluate(answer).IsValid) throw Mismatch(Find(schema, answer));
+        if (schema.Evaluate(answer).IsValid) return;
+        var problems = Find(schema, answer);
+        throw new Miss($"schema mismatch: {problems[0]}" + (problems.Count > 1 ? $" (and {problems.Count - 1} more)" : ""));
     }
-
-    public static Miss Mismatch(IReadOnlyList<string> problems) => new(problems.Count switch
-    {
-        0 => "schema mismatch",
-        1 => $"schema mismatch: {problems[0]}",
-        _ => $"schema mismatch: {problems[0]} (and {problems.Count - 1} more)"
-    });
 
     // As in "/house/sections/0/openings/1/kind: Value should match one of the values specified by the enum, not "door"".
     // A property the schema doesn't list fails against a schema of false, whose message reads as nonsense, so that one

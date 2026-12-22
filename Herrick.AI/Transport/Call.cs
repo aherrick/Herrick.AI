@@ -16,7 +16,8 @@ namespace Herrick.AI;
 internal sealed class Call(HttpClient http, Settings settings, TimeProvider clock, Prompt prompt, string key = "",
     Action<string>? write = null) : IAsyncDisposable
 {
-    static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
+    /// <summary>JSON as Herrick.AI writes and reads it over HTTP: web casing, without nulls.</summary>
+    public static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web)
         { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     // A CLI must use its own sign-in, so no API key reaches it.
     static readonly string[] VendorKeys = ["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL",
@@ -65,15 +66,15 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
 
     /// <summary>
     /// The whole prompt as plain text: instructions first, then the text with a note where each image goes, then the
-    /// schema if there is one.
+    /// schema if there is one, unless the provider takes the schema on its own.
     /// </summary>
-    public string TextPrompt()
+    public string TextPrompt(bool withSchema = true)
     {
         var text = new StringBuilder();
         if (prompt.Instructions is { } instructions) text.AppendLine(instructions).AppendLine();
         var images = 0;
         foreach (var part in prompt.Parts) text.AppendLine(part.Value ?? $"[Attached image {++images}]");
-        if (prompt.Schema != null) text.AppendLine(SchemaInstruction).AppendLine(prompt.Schema);
+        if (withSchema && prompt.Schema != null) text.AppendLine(SchemaInstruction).AppendLine(prompt.Schema);
         return text.ToString();
     }
 

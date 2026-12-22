@@ -59,7 +59,6 @@ static class DashboardEndpoints
             checkedAt = poller.CheckedAt,
             error = db.Error ?? poller.Error,
             connections = poller.Latest.Select(c => Connection(c, db)),
-            prompts = db.CountPrompts(since),
             usage = db.Usage(since),
             apps = db.Apps(since),
             answers = db.Answers(since, hourly),

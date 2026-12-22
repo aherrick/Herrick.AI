@@ -31,7 +31,7 @@ public sealed partial class HerrickAI
     /// <summary>Submits up to 1,000 requests for a <typeparamref name="T"/> each, like the untyped batch.</summary>
     public Task<BatchJob> SubmitBatchAsync<T>(IEnumerable<BatchRequest> requests, CancellationToken ct = default)
     {
-        var schema = Schema<T>();
+        var schema = TypedSchema.Of<T>();
         return SubmitBatchAsync(requests, schema.Json, json => schema.Read<T>(json), ct);
     }
 
@@ -62,8 +62,7 @@ public sealed partial class HerrickAI
                 continue;
             }
 
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(settings.TimeoutSeconds));
+            using var timeout = BatchTimeout(ct);
             var key = Key(route);
             var call = new BatchCall(http, route.Provider, batch.BatchRoot, api.Headers(key), Clock);
             try
@@ -149,7 +148,8 @@ public sealed partial class HerrickAI
     /// <summary>Reads a finished typed batch's answers, in the order sent. Use the type it was submitted with.</summary>
     public async Task<IReadOnlyList<BatchResult<T>>> GetBatchResultsAsync<T>(BatchJob job, CancellationToken ct = default)
     {
-        var schema = Schema<T>();
+        ArgumentNullException.ThrowIfNull(job);
+        var schema = TypedSchema.Of<T>();
         if (job.Schema != schema.Json) throw new ArgumentException("Retrieve this job with the same output type used at submission.");
         var data = new Dictionary<string, T>();
         var results = await ReadBatchResultsAsync(job, (id, json) => data[id] = schema.Read<T>(json), ct);
@@ -251,7 +251,6 @@ public sealed partial class HerrickAI
 
     (ApiProvider Api, IBatchApi Batch, BatchCall Call) BatchConnection(BatchJob job)
     {
-        ArgumentNullException.ThrowIfNull(job);
         var jobId = job.Provider == "gemini" ? GeminiJobId() : JobId();
         if (!jobId.IsMatch(job.Id ?? "") || job.RequestIds is not { Count: > 0 and <= 1000 } ||
             job.RequestIds.Distinct().Count() != job.RequestIds.Count ||

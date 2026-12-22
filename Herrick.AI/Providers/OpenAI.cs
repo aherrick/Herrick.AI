@@ -81,7 +81,7 @@ internal sealed class OpenAIApi(Route route) : ResponsesApi(route, "https://api.
         CancellationToken ct)
     {
         var jsonl = string.Join("\n", requests.Select(r => JsonSerializer.Serialize(new
-            { custom_id = r.Id, method = "POST", url = "/v1/responses", body = r.Body }, BatchCall.Json))) + "\n";
+            { custom_id = r.Id, method = "POST", url = "/v1/responses", body = r.Body }, Call.Wire))) + "\n";
         var bytes = Encoding.UTF8.GetBytes(jsonl);
         if (bytes.Length > BatchCall.MaxBytes) throw new ArgumentException("V1 batch input exceeds 16 MiB.");
         using var form = new MultipartFormDataContent();
@@ -174,22 +174,11 @@ internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
             await File.WriteAllTextAsync(path, schema, ct);
             args.AddRange(["--output-schema", path]);
         }
-        // codex exec has no system prompt, so instructions come first.
-        var prompt = new StringBuilder();
-        if (call.Prompt.Instructions is { } instructions) prompt.AppendLine(instructions).AppendLine();
-        var images = 0;
-        foreach (var part in call.Prompt.Parts)
-        {
-            if (part.ImagePath is not { } file)
-            {
-                prompt.AppendLine(part.Value);
-                continue;
-            }
-            prompt.AppendLine($"[Attached image {++images}]");
+        foreach (var file in call.Prompt.Parts.Select(part => part.ImagePath).OfType<string>())
             args.AddRange(["--image", Path.GetFullPath(file)]);
-        }
         args.Add("-");
-        var (output, _) = await call.RunAsync(Exe, args, prompt.ToString(), ct, home);
+        // codex exec has no system prompt, so instructions come first, and its schema is in its own file.
+        var (output, _) = await call.RunAsync(Exe, args, call.TextPrompt(withSchema: false), ct, home);
         var u = Call.JsonLines(output).LastOrDefault(e => (string?)e["type"] == "turn.completed")?["usage"];
         var text = File.Exists(answer) ? await File.ReadAllTextAsync(answer, ct) : "";
         return new(text, Usage: u == null ? null : new(

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Herrick.AI;
@@ -8,6 +9,16 @@ namespace Herrick.AI;
 /// </summary>
 internal abstract class Streamed
 {
+    /// <summary>The answer's text so far.</summary>
+    protected StringBuilder Text { get; } = new();
+
+    /// <summary>Adds a piece of the answer's text, and passes it on.</summary>
+    protected void Add(string piece, Call call)
+    {
+        Text.Append(piece);
+        call.Write(piece);
+    }
+
     /// <summary>Takes in one event, writing its text with <see cref="Call.Write"/>. An error event throws a miss.</summary>
     public abstract void Read(JsonNode e, Call call);
 

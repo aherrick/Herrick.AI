@@ -23,7 +23,7 @@ public sealed partial class Settings
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true
     };
-    static readonly JsonDocumentOptions Document = new()
+    internal static readonly JsonDocumentOptions Document = new()
     {
         CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true
     };

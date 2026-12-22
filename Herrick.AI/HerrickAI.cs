@@ -36,7 +36,6 @@ public sealed partial class HerrickAI
     readonly ConcurrentDictionary<Route, Connection> pool;
     readonly HttpClient http;
     readonly TextLog? file;
-    readonly ConcurrentDictionary<Type, TypedSchema> schemas = new();
 
     /// <summary>Uses ai.json from the working directory, beside the app, or Herrick.AI.Desktop's folder.</summary>
     public HerrickAI() : this(Settings.Load()) { }
@@ -160,7 +159,7 @@ public sealed partial class HerrickAI
     {
         ArgumentNullException.ThrowIfNull(prompt);
         if (prompt.Schema != null) throw new ArgumentException("Leave Schema out when asking for a type: the type is the schema.");
-        var schema = Schema<T>();
+        var schema = TypedSchema.Of<T>();
         T data = default!;
         var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), null, ct);
         return new(result, data);
@@ -407,8 +406,6 @@ public sealed partial class HerrickAI
         if (string.IsNullOrWhiteSpace(reply?.Text)) return;
         file?.Write(requestId, "unread", new { route.Id, why, text = reply.Text.Length > 100_000 ? reply.Text[..100_000] : reply.Text });
     }
-
-    TypedSchema Schema<T>() => schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));
 
     /// <summary>Checks answers against a schema you wrote. A mismatch is a failure, so the next connection is tried.</summary>
     static Action<string> Contract(string schema)

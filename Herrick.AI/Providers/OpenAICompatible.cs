@@ -15,13 +15,10 @@ internal sealed class OpenAICompatibleApi : ChatCompletionsApi
 
     public override (string Name, string Value)[] Headers(string key) => [("Authorization", "Bearer " + key)];
 
-    // The key goes with the request, so only HTTPS will do. The full chat completions URL works too.
+    // The full chat completions URL works too.
     protected override string Url(Call call)
     {
-        if (!Uri.TryCreate(Endpoint?.Trim(), UriKind.Absolute, out var root) || root.Scheme != "https" ||
-            root.Query != "" || root.Fragment != "" || root.UserInfo != "")
-            throw new Miss("expected an HTTPS endpoint");
-        var url = root.AbsoluteUri.TrimEnd('/');
+        var url = (HttpsEndpoint ?? throw new Miss("expected an HTTPS endpoint")).AbsoluteUri.TrimEnd('/');
         return url.EndsWith("/chat/completions", StringComparison.Ordinal) ? url : url + "/chat/completions";
     }
 }

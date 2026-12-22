@@ -55,15 +55,15 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
     {
         var zone = clock.LocalTimeZone;
         var now = clock.GetLocalNow().DateTime;
-        var start = ResetIn(now.Year, now.Month);
-        if (start > now) start = ResetIn(now.AddMonths(-1).Year, now.AddMonths(-1).Month);
-        var end = ResetIn(start.AddMonths(1).Year, start.AddMonths(1).Month);
+        var start = ResetIn(now);
+        if (start > now) start = ResetIn(now.AddMonths(-1));
+        var end = ResetIn(start.AddMonths(1));
         return (new(start, zone.GetUtcOffset(start)), new(end, zone.GetUtcOffset(end)));
     }
 
     // A month too short for the day starts its budget month on its last day.
-    DateTime ResetIn(int year, int month) =>
-        new(year, month, Math.Clamp(BudgetResetsOn, 1, DateTime.DaysInMonth(year, month)));
+    DateTime ResetIn(DateTime month) =>
+        new(month.Year, month.Month, Math.Clamp(BudgetResetsOn, 1, DateTime.DaysInMonth(month.Year, month.Month)));
 
     /// <summary>The API key, or the ${NAME} that holds it. Never shown or logged.</summary>
     internal string? Key { get; init; }

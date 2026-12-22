@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Schema;
@@ -9,6 +10,8 @@ namespace Herrick.AI;
 
 internal sealed class TypedSchema
 {
+    // A type's schema is the same for every client, so each is made once.
+    static readonly ConcurrentDictionary<Type, TypedSchema> Made = new();
     static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -23,7 +26,10 @@ internal sealed class TypedSchema
     readonly JsonSchema contract;
     public string Json { get; }
 
-    public TypedSchema(Type type)
+    /// <summary>The schema for <typeparamref name="T"/>.</summary>
+    public static TypedSchema Of<T>() => Made.GetOrAdd(typeof(T), type => new TypedSchema(type));
+
+    TypedSchema(Type type)
     {
         Json = Options.GetJsonSchemaAsNode(type, new JsonSchemaExporterOptions
         {

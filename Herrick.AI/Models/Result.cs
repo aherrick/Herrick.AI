@@ -13,13 +13,12 @@ public class Result
         Model = model;
         Attempts = attempts;
         // Cleaning is optional and done once. It never sends another request.
-        json = new(() =>
+        json = clean != null ? new(clean) : new(() =>
         {
-            var value = clean ?? Herrick.AI.JsonRepair.Read(Text);
-            if (clean == null && value.Repair != null) logRepair(value.Repair);
+            var value = Herrick.AI.JsonRepair.Read(Text);
+            if (value.Repair != null) logRepair(value.Repair);
             return value;
         });
-        if (clean != null) _ = json.Value;
     }
 
     internal Result(Result result)

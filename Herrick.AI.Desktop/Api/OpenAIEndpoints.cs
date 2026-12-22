@@ -17,10 +17,11 @@ namespace Herrick.AI.Desktop.Api;
 /// line of JSON, in X-Herrick-Settings: its connections then answer instead of the Desktop's. An answer says which
 /// connection gave it and what every attempt cost, in its herrick object, which a stream sends with its last chunk.
 /// </summary>
-static class OpenAIEndpoints
+static partial class OpenAIEndpoints
 {
     const string ModelId = "herrick-ai";
-    static readonly Regex DataUrl = new("^data:image/(png|jpeg|webp);base64,", RegexOptions.IgnoreCase);
+    [GeneratedRegex("^data:image/(png|jpeg|webp);base64,", RegexOptions.IgnoreCase)]
+    private static partial Regex DataUrl();
 
     sealed class BadRequest(string message) : Exception(message);
 
@@ -157,7 +158,7 @@ static class OpenAIEndpoints
 
     static async Task<string> SaveImageAsync(string? url, string folder, int index, CancellationToken ct)
     {
-        var match = url == null ? Match.Empty : DataUrl.Match(url);
+        var match = url == null ? Match.Empty : DataUrl().Match(url);
         if (!match.Success) throw new BadRequest("Send images as PNG, JPEG or WebP data: URLs.");
         byte[] bytes;
         try { bytes = Convert.FromBase64String(url![match.Length..]); }
@@ -168,14 +169,19 @@ static class OpenAIEndpoints
         return path;
     }
 
-    // Besides OpenAI's fields: the connection that answered, the model the settings give it, and every attempt with
-    // its status, tokens and cost.
     static object Completion(Result result, string text) => new
     {
         id = Id(result), @object = "chat.completion", created = Created(), model = result.Model,
         choices = new[] { new { index = 0, message = new { role = "assistant", content = text }, finish_reason = "stop" } },
         usage = Usage(result),
-        herrick = new { connection = result.Route.Id, account = result.Route.Account, model = result.Route.Model, attempts = result.Attempts }
+        herrick = Herrick(result)
+    };
+
+    // Besides OpenAI's fields: the connection that answered, the model the settings give it, and every attempt with
+    // its status, tokens and cost.
+    static object Herrick(Result result) => new
+    {
+        connection = result.Route.Id, account = result.Route.Account, model = result.Route.Model, attempts = result.Attempts
     };
 
     // A JSON answer is checked whole, so a streaming client receives it as one chunk.
@@ -224,16 +230,12 @@ static class OpenAIEndpoints
         }
         catch (UnavailableException e)
         {
-            await SendAsync(new
-            {
-                error = new { message = "The answer stopped partway: " + e.Message, type = "failed", code = (string?)null },
-                herrick = new { attempts = e.Attempts }
-            });
+            await SendAsync(ErrorBody("The answer stopped partway: " + e.Message, "failed", e.Attempts));
             return;
         }
         var result = answer.Result;
         await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId, choices = Choices(new { }, "stop"),
-            herrick = new { connection = result.Route.Id, account = result.Route.Account, model = result.Route.Model, attempts = result.Attempts } });
+            herrick = Herrick(result) });
         if (withUsage)
             await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId,
                 choices = Array.Empty<object>(), usage = Usage(result) });
@@ -253,11 +255,14 @@ static class OpenAIEndpoints
         catch (JsonException) { return result.Text; }
     }
 
-    static IResult Error(int status, string message, string type, IReadOnlyList<Attempt>? attempts = null)
+    static IResult Error(int status, string message, string type, IReadOnlyList<Attempt>? attempts = null) =>
+        Results.Json(ErrorBody(message, type, attempts), statusCode: status);
+
+    // OpenAI's error object, then every attempt, when there were any.
+    static object ErrorBody(string message, string type, IReadOnlyList<Attempt>? attempts)
     {
         var error = new { message, type, code = (string?)null };
-        return Results.Json(attempts == null ? new { error } : (object)new { error, herrick = new { attempts } },
-            statusCode: status);
+        return attempts == null ? new { error } : new { error, herrick = new { attempts } };
     }
 
     // The name an app gives itself, kept short and printable for the dashboard.

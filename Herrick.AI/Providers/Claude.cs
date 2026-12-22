@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ClaudeCode.Cli;
@@ -66,9 +65,8 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
 
     public override async Task<Reply> SendAsync(Call call, CancellationToken ct)
     {
+        if (Tool(call) == null || call.Prompt.Schema is not { } text) return await base.SendAsync(call, ct);
         var (body, turns) = await RequestAsync(call, ct);
-        if (Tool(call) == null || call.Prompt.Schema is not { } text)
-            return await call.PostAsync(Url(call), body, Parse, call.Streams ? NewStream() : null, ct, Headers(call.Key));
         var schema = JsonSchema.FromText(text);
         Usage? spent = null;
         for (var correction = 0; ; correction++)
@@ -133,7 +131,6 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
     /// </summary>
     sealed class MessageStream : Streamed
     {
-        readonly StringBuilder text = new();
         JsonObject? message;
 
         public override void Read(JsonNode e, Call call)
@@ -143,11 +140,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
             if (type == "message_start") message = e["message"]?.DeepClone() as JsonObject;
             // Thinking arrives in deltas of its own, which are left out.
             else if (type == "content_block_delta" && (string?)delta?["type"] == "text_delta")
-            {
-                var piece = (string?)delta["text"] ?? "";
-                text.Append(piece);
-                call.Write(piece);
-            }
+                Add((string?)delta["text"] ?? "", call);
             else if (type == "message_delta" && message != null)
             {
                 message["stop_reason"] = delta?["stop_reason"]?.DeepClone();
@@ -162,7 +155,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
         {
             get
             {
-                message?["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = text.ToString() });
+                message?["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = Text.ToString() });
                 return message;
             }
         }

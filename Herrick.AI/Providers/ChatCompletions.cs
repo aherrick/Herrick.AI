@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Providers;
@@ -9,6 +8,10 @@ namespace Herrick.AI.Providers;
 /// </summary>
 internal abstract class ChatCompletionsApi(Route route) : ApiProvider(route)
 {
+    // The key goes with the request, so only an HTTPS endpoint will do, and one with nothing in it but its address.
+    protected Uri? HttpsEndpoint => Uri.TryCreate(Endpoint?.Trim(), UriKind.Absolute, out var root) &&
+        root is { Scheme: "https", Query: "", Fragment: "", UserInfo: "" } ? root : null;
+
     public override async Task<object> BodyAsync(Call call, CancellationToken ct)
     {
         var content = await call.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct);
@@ -39,7 +42,6 @@ internal static class ChatCompletions
     /// </summary>
     public sealed class Chunks : Streamed
     {
-        readonly StringBuilder text = new();
         string? model, finish;
         JsonNode? usage;
 
@@ -49,11 +51,7 @@ internal static class ChatCompletions
             model ??= (string?)e["model"] is { Length: > 0 } name ? name : null;
             usage = e["usage"] ?? usage;
             if ((e["choices"] as JsonArray)?.FirstOrDefault() is not { } choice) return;
-            if ((string?)choice["delta"]?["content"] is { } piece)
-            {
-                text.Append(piece);
-                call.Write(piece);
-            }
+            if ((string?)choice["delta"]?["content"] is { } piece) Add(piece, call);
             finish = (string?)choice["finish_reason"] ?? finish;
         }
 
@@ -62,7 +60,7 @@ internal static class ChatCompletions
             ["model"] = model,
             ["choices"] = new JsonArray(new JsonObject
             {
-                ["finish_reason"] = finish, ["message"] = new JsonObject { ["content"] = text.ToString() }
+                ["finish_reason"] = finish, ["message"] = new JsonObject { ["content"] = Text.ToString() }
             }),
             ["usage"] = usage?.DeepClone()
         };

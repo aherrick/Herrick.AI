@@ -45,7 +45,6 @@
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
   .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
   .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
   .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
   .badge.good { background: var(--good); }
@@ -165,12 +164,7 @@ const state = { days: Number(localStorage.getItem('herrick-days')) || 7, data: n
 
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value == null || value === false) continue;
-    if (key === 'class') node.className = value;
-    else if (key === 'style') node.style.cssText = value;
-    else node.setAttribute(key, value);
-  }
+  for (const [key, value] of Object.entries(props)) node.setAttribute(key, value);
   node.append(...children.filter(child => child != null && child !== false && child !== ''));
   return node;
 }
@@ -290,7 +284,7 @@ function renderConnections(data, colors) {
       : ['warning', '!', sentence(c.status) + (c.retryAt ? ` until ${when(c.retryAt)}` : '')];
     return el('article', { class: 'card' },
       el('div', { class: 'head' },
-        el('span', { class: 'swatch', style: `background:${colors.get(c.id).color}` }),
+        el('span', { class: 'key rect', style: `background:${colors.get(c.id).color}` }),
         el('strong', {}, c.id),
         el('span', { class: 'muted' }, c.model + (c.payAsYouGo ? ' · pay-as-you-go' : '')
           + (c.reservePercent > 0 ? ` · keeps ${c.reservePercent}% for you` : ''))),
@@ -323,7 +317,7 @@ function meter(limit) {
   const reset = limit.resetsAt ? el('span', { class: 'reset muted' }, `Resets ${when(limit.resetsAt)}`) : null;
   if (limit.unit !== 'Percent') {
     const unit = { Requests: 'requests', Tokens: 'tokens', Credits: 'credits' }[limit.unit] ?? '';
-    return [name, el('span'), el('span', { class: 'figure' }, `${count(limit.remaining)} ${unit} left`), reset].filter(Boolean);
+    return [name, el('span'), el('span', { class: 'figure' }, `${count(limit.remaining)} ${unit} left`), reset];
   }
   const left = Math.max(0, Math.min(100, limit.remaining));
   const level = left <= 0 ? 'critical' : left <= 20 ? 'warning' : 'accent';
@@ -331,7 +325,7 @@ function meter(limit) {
     el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0,
       'aria-valuemax': 100, 'aria-valuenow': left, 'aria-label': `${limit.name}: ${percent(left)} left` },
       el('span', { style: `width:${left}%` })),
-    el('span', { class: 'figure' }, `${percent(left)} left`), reset].filter(Boolean);
+    el('span', { class: 'figure' }, `${percent(left)} left`), reset];
 }
 
 // ---- Usage tiles ----
@@ -342,7 +336,9 @@ function renderTiles(data) {
     ? data.usage.reduce((total, row) => total + (row[key] ?? 0), 0) : null;
   const tokens = n => n == null ? '–' : compact.format(n);
   const input = sum('inputTokens'), output = sum('outputTokens');
-  const { sent, answered } = data.prompts;
+  // A prompt is only ever one app's, so the apps' counts add up.
+  const sent = data.apps.reduce((total, a) => total + a.prompts, 0);
+  const answered = data.apps.reduce((total, a) => total + a.answered, 0);
   const tile = (label, value, note) =>
     el('div', { class: 'card tile' }, el('div', { class: 'label' }, label), el('div', { class: 'value' }, value),
       note && el('div', { class: 'muted small' }, note));
@@ -578,7 +574,7 @@ function renderBreakdown(data, colors) {
   $('breakdown').replaceChildren(rows.length
     ? table(['Connection', 'Answers', 'Failed', 'Skipped', 'Tokens in', 'Tokens out', 'Billed', 'API value', 'Avg time'],
       rows.map(r => [
-        el('span', { class: 'row-name' }, el('span', { class: 'swatch', style: `background:${colors.get(r.connection).color}` }), r.connection),
+        el('span', { class: 'row-name' }, el('span', { class: 'key rect', style: `background:${colors.get(r.connection).color}` }), r.connection),
         count(r.answers), count(r.failures), count(r.skips), count(r.inputTokens), count(r.outputTokens),
         usd(r.costUsd), usd(r.apiEquivalentUsd), seconds(r.averageMs)]))
     : el('p', { class: 'empty muted' }, 'No attempts in this period.'));

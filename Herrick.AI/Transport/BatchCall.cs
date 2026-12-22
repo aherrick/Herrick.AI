@@ -1,6 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 
 namespace Herrick.AI;
 
@@ -32,16 +31,7 @@ internal sealed class BatchCall(HttpClient http, string provider, string root, (
     TimeProvider clock)
 {
     public const int MaxBytes = 16 * 1024 * 1024;
-    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-        { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
     public string? InputFileId { get; set; }
-
-    public static byte[] Bytes(object body)
-    {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(body, Json);
-        if (bytes.Length > MaxBytes) throw new ArgumentException("V1 batches are limited to 16 MiB of encoded input.");
-        return bytes;
-    }
 
     public string SubmittedId(JsonNode doc, string property) => doc[property]?.ToString() is { Length: > 0 } id ? id
         : throw new BatchSubmissionException(provider, InputFileId, new JsonException("Missing batch job ID."));
@@ -49,9 +39,13 @@ internal sealed class BatchCall(HttpClient http, string provider, string root, (
     public Task<JsonNode> GetAsync(string path, CancellationToken ct) =>
         JsonAsync(HttpMethod.Get, path, null, false, ct);
 
-    public Task<JsonNode> PostAsync(string path, object body, CancellationToken ct) =>
-        JsonAsync(HttpMethod.Post, path, new ByteArrayContent(Bytes(body))
+    public Task<JsonNode> PostAsync(string path, object body, CancellationToken ct)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(body, Call.Wire);
+        if (bytes.Length > MaxBytes) throw new ArgumentException("V1 batches are limited to 16 MiB of encoded input.");
+        return JsonAsync(HttpMethod.Post, path, new ByteArrayContent(bytes)
             { Headers = { ContentType = new("application/json") } }, true, ct);
+    }
 
     public async Task<JsonNode> JsonAsync(HttpMethod method, string path, HttpContent? content, bool createsJob,
         CancellationToken ct)

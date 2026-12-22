@@ -39,7 +39,6 @@ sealed class UsageDb
         CREATE INDEX IF NOT EXISTS limits_checked_at ON limits (checked_at);
         """;
 
-    public sealed record Prompts(long Sent, long Answered);
     public sealed record ConnectionUsage(string Connection, long Answers, long Failures, long Skips, long? InputTokens,
         long? OutputTokens, double? CostUsd, double? ApiEquivalentUsd, double? AverageMs);
     /// <summary>What one app asked for. App is null for requests that didn't name their app.</summary>
@@ -120,11 +119,6 @@ sealed class UsageDb
                         ("$resets", limit.ResetsAt is { } resets ? Time(resets) : null));
         transaction.Commit();
     });
-
-    public Prompts CountPrompts(DateTimeOffset since) => Query("""
-        SELECT COUNT(DISTINCT request_id), COUNT(DISTINCT CASE WHEN status = 'ok' THEN request_id END)
-        FROM attempts WHERE at >= $since
-        """, row => new Prompts(row.GetInt64(0), row.GetInt64(1)), ("$since", Time(since)))[0];
 
     public IReadOnlyList<ConnectionUsage> Usage(DateTimeOffset since) => Query("""
         SELECT connection, SUM(status = 'ok'), SUM(status <> 'ok' AND NOT skipped), SUM(skipped), SUM(input_tokens),

@@ -1,10 +1,8 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using Herrick.AI.Providers;
 
 namespace Herrick.AI;
@@ -25,16 +23,10 @@ public sealed class HerrickDesktop
     public static readonly Uri DefaultUrl = new("http://localhost:7341/");
 
     static readonly HttpClient SharedHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
-    static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-    static readonly JsonDocumentOptions Comments = new() { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true };
 
     readonly string app;
     readonly Uri url;
     readonly HttpClient http;
-    readonly ConcurrentDictionary<Type, TypedSchema> schemas = new();
 
     /// <summary>Talks to Herrick.AI.Desktop for an app, which its dashboard shows by name.</summary>
     /// <param name="app">This app's name, such as "my-app".</param>
@@ -126,7 +118,7 @@ public sealed class HerrickDesktop
     {
         ArgumentNullException.ThrowIfNull(prompt);
         if (prompt.Schema != null) throw new ArgumentException("Leave Schema out when asking for a type: the type is the schema.");
-        var schema = schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));
+        var schema = TypedSchema.Of<T>();
         T data = default!;
         var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), null, ct);
         return new(result, data);
@@ -153,7 +145,7 @@ public sealed class HerrickDesktop
                 throw new ArgumentException(ErrorMessage(await response.Content.ReadAsStringAsync(ct)) ??
                     "Herrick.AI.Desktop refused the request.");
             response.EnsureSuccessStatusCode();
-            var connections = await response.Content.ReadFromJsonAsync<Reading[]>(Json, ct) ?? [];
+            var connections = await response.Content.ReadFromJsonAsync<Reading[]>(Call.Wire, ct) ?? [];
             // An older Desktop doesn't say which day a budget starts over, which was always the 1st.
             return [.. connections.Select(c => new Availability(
                 new Route(c.Provider, c.Mode, c.Model, c.Effort, c.AllowPayAsYouGo, Price: c.Price,
@@ -201,7 +193,7 @@ public sealed class HerrickDesktop
                 type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
             },
             stream = stream == null ? (bool?)null : true
-        }, Json);
+        }, Call.Wire);
 
         while (true)
         {
@@ -236,7 +228,7 @@ public sealed class HerrickDesktop
             JsonNode? doc;
             try { doc = JsonNode.Parse(raw); }
             catch (JsonException) { doc = null; }
-            var attempts = doc?["herrick"]?["attempts"]?.Deserialize<Attempt[]>(Json) ?? [];
+            var attempts = doc?["herrick"]?["attempts"]?.Deserialize<Attempt[]>(Call.Wire) ?? [];
             var message = (string?)doc?["error"]?["message"];
             switch (response.StatusCode)
             {
@@ -281,7 +273,7 @@ public sealed class HerrickDesktop
         {
             if (!line.StartsWith("data: {", StringComparison.Ordinal)) continue;
             var chunk = JsonNode.Parse(line["data: ".Length..]);
-            var attempts = chunk?["herrick"]?["attempts"]?.Deserialize<Attempt[]>(Json) ?? [];
+            var attempts = chunk?["herrick"]?["attempts"]?.Deserialize<Attempt[]>(Call.Wire) ?? [];
             if (chunk?["error"] != null)
                 throw attempts.Length > 0 ? new UnavailableException(attempts)
                     : new HttpRequestException("Herrick.AI.Desktop stopped the answer: " + (string?)chunk["error"]?["message"]);
@@ -312,7 +304,7 @@ public sealed class HerrickDesktop
         if (SettingsPath is not { } path || !File.Exists(path)) return null;
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path), Comments);
+            using var document = JsonDocument.Parse(File.ReadAllText(path), Settings.Document);
             return JsonSerializer.Serialize(document.RootElement);
         }
         catch (JsonException e) { throw new JsonException($"{path} is not valid JSON: {e.Message}", e); }

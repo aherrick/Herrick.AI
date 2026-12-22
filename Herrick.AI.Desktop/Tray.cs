@@ -20,8 +20,8 @@ sealed class Tray : ApplicationContext
         var ui = SynchronizationContext.Current!;
         icon = new NotifyIcon { Icon = AppIcon(), Text = "Herrick.AI", ContextMenuStrip = menu, Visible = true };
         // The version running, which opens the project on GitHub. A copy run from a build has none.
-        menu.Items.Add(updates.Version is { } running ? $"Herrick.AI v{running}" : "Herrick.AI (build)", null,
-            (_, _) => Shell.Open(Updates.Repository));
+        var name = updates.Version is { } running ? $"Herrick.AI v{running}" : "Herrick.AI (build)";
+        menu.Items.Add(name, null, (_, _) => Shell.Open(Updates.Repository));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open dashboard", null, (_, _) => Shell.Open(options.Url));
         // ai.json applies as soon as it's saved. The balloon says so, or what's wrong: then the last good settings stay.
@@ -42,14 +42,14 @@ sealed class Tray : ApplicationContext
         menu.Items.Add(update);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Shell.Open(options.Url); };
-        poller.Checked += () => ui.Post(_ => icon.Text = Summary(updates.Version, poller.Error, poller.Latest), null);
+        poller.Checked += () => ui.Post(_ => icon.Text = Summary(name, poller.Error, poller.Latest), null);
     }
 
     // Looks for a new version. A notification says when this one is up to date; a new one is offered in a dialog, then
     // downloaded and installed. Installing exits for the installer, which starts the new version.
     async Task UpdateAsync(ToolStripMenuItem update, Updates updates, SynchronizationContext ui)
     {
-        if (!updates.IsInstalled)
+        if (updates.Installed is not { } manager)
         {
             icon.ShowBalloonTip(5000, "Herrick.AI", "Only an installed copy updates itself. This one runs from a build.",
                 ToolTipIcon.Info);
@@ -59,7 +59,7 @@ sealed class Tray : ApplicationContext
         try
         {
             update.Text = "Checking for updates…";
-            if (await updates.CheckAsync() is not { } found)
+            if (await manager.CheckForUpdatesAsync() is not { } found)
             {
                 icon.ShowBalloonTip(5000, "Herrick.AI", $"Herrick.AI {updates.Version} is up to date.", ToolTipIcon.Info);
                 return;
@@ -68,10 +68,12 @@ sealed class Tray : ApplicationContext
             if (!AskToUpdate(version.ToString(), updates.Version)) return;
             icon.ShowBalloonTip(5000, "Herrick.AI", $"Downloading {version}. Herrick.AI restarts when it's done.",
                 ToolTipIcon.Info);
-            await updates.DownloadAsync(found, percent => ui.Post(_ => update.Text = $"Downloading… {percent}%", null),
-                CancellationToken.None);
+            await manager.DownloadUpdatesAsync(found,
+                percent => ui.Post(_ => update.Text = $"Downloading… {percent}%", null));
             update.Text = $"Updating to {version}…";
-            updates.InstallAndRestart(found);
+            // Installs once this app exits, then starts the new version. Exit straight after: the installer waits
+            // only a minute.
+            manager.WaitExitThenApplyUpdates(found.TargetFullRelease, silent: true, restart: true);
             ExitThread();
         }
         catch (Exception e)
@@ -112,9 +114,9 @@ sealed class Tray : ApplicationContext
     // The icon's tip: the version, then which connections in the Desktop's own ai.json, the default config that apps
     // sending no settings use, can answer now, and why the others can't. Windows shows at most 127 characters, so a long
     // list is shortened.
-    static string Summary(string? version, string? error, IReadOnlyList<Availability> latest)
+    static string Summary(string name, string? error, IReadOnlyList<Availability> latest)
     {
-        var title = $"Herrick.AI {(version == null ? "(build)" : "v" + version)} · default config";
+        var title = name + " · default config";
         if (error != null) return title + "\nThe allowance check failed";
         if (latest.Count == 0) return title + "\nNothing is set up in ai.json";
         var ready = latest.Where(a => a.IsAvailable).Select(a => a.Route.Id).ToList();

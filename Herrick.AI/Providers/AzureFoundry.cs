@@ -14,13 +14,8 @@ internal sealed class AzureFoundryApi : ChatCompletionsApi
 
     public override (string Name, string Value)[] Headers(string key) => [("api-key", key)];
 
-    protected override string Url(Call call)
-    {
-        var endpoint = Endpoint?.Trim();
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var root) ||
-            root.Scheme != "https" || root.Query != "" || root.Fragment != "" ||
-            root.UserInfo != "" || !root.AbsolutePath.EndsWith("/openai/v1/", StringComparison.Ordinal))
-            throw new Miss("expected HTTPS Azure Foundry URL ending in /openai/v1/");
-        return new Uri(root, "chat/completions").AbsoluteUri;
-    }
+    protected override string Url(Call call) =>
+        HttpsEndpoint is { } root && root.AbsolutePath.EndsWith("/openai/v1/", StringComparison.Ordinal)
+            ? new Uri(root, "chat/completions").AbsoluteUri
+            : throw new Miss("expected HTTPS Azure Foundry URL ending in /openai/v1/");
 }
