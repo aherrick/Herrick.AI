@@ -44,8 +44,11 @@ async function askPage(question, images, continuing) {
         throw Error("No file upload input found. File inputs: " + (found.join(", ") || "none") +
           ". Buttons: " + (buttons.join(", ") || "none") + ". Nothing sent.");
       }
-      // The images of a continued chat's earlier turns can still be loading, so they aren't counted.
-      const loose = () => [...document.images].filter(i => !i.closest("[data-message-author-role],[data-turn]")).length;
+      // Only the composer's images count. Others come and go: a new chat's suggestions have icons that hide once
+      // something is attached, and a continued chat's earlier turns can still be loading theirs.
+      const composer = () => (locate() || editor).closest("form") || document;
+      const loose = () => [...composer().querySelectorAll("img")]
+        .filter(i => !i.closest("[data-message-author-role],[data-turn]")).length;
       const shown = loose();
       const files = new DataTransfer();
       for (const { name, type, data } of images)
