@@ -63,6 +63,23 @@ public class JsonTests : OfflineTest
     }
 
     [Fact]
+    public async Task AnAnswerThatCantBeUsedIsLoggedWithWhy()
+    {
+        using var http = new HttpClient(new Stub((request, _) =>
+            Ok(Answer(request.RequestUri!.Host == "api.openai.com" ? "{\"color\":42}" : "{} {}"))));
+        var client = new HerrickAI(new() { OpenAI = Api(), Grok = Api(), LogToFile = true, LogDirectory = Folder }, http);
+        await Assert.ThrowsAsync<UnavailableException>(() => client.QueryAsync<House>("Describe a red house."));
+        var records = File.ReadLines(client.LogPath!).Select(l => JsonNode.Parse(l)!).ToArray();
+        var unread = records.Where(r => (string?)r["kind"] == "unread").Select(r => r["details"]!).ToArray();
+        Assert.True(unread is [var mismatch, var ambiguous] && (string?)mismatch["text"] == "{\"color\":42}" &&
+            ((string?)mismatch["why"])!.StartsWith("schema mismatch: /color", StringComparison.Ordinal) &&
+            (string?)ambiguous["text"] == "{} {}" && (string?)ambiguous["why"] == "Ambiguous JSON." &&
+            records.Where(r => (string?)r["kind"] == "start").All(r => (int?)r["details"]!["images"] == 0) &&
+            records.All(r => !r.ToJsonString().Contains("red house")),
+            "An answer that can't be used is logged with why, each attempt with how many images it sent, and no prompt");
+    }
+
+    [Fact]
     public async Task ATypeBecomesASchemaThatIsCheckedAndRepaired()
     {
         var stub = new Stub((request, body) =>

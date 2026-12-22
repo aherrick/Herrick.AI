@@ -277,7 +277,11 @@ public sealed partial class HerrickAI
                 });
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 timeout.CancelAfter(call.Timeout);
-                file?.Write(requestId, "start", new { route.Id, route.Model, route.Effort, PayAsYouGo = Bills(connection) });
+                file?.Write(requestId, "start", new
+                {
+                    route.Id, route.Model, route.Effort, PayAsYouGo = Bills(connection),
+                    Images = prompt.Parts.Count(part => part.ImagePath != null)
+                });
                 try { OnAttemptStarting?.Invoke(route); } catch (Exception) { }
                 timer.Start();
                 reply = await connection.Provider.SendAsync(call, timeout.Token);
@@ -305,12 +309,14 @@ public sealed partial class HerrickAI
                 else if (miss.Limited && FetchQuota) await CheckQuotaAsync(connection, requestId, force: true, ct);
                 if (miss.RetryAt is { } until) connection.CoolDown(until, miss.Message);
                 Report(miss.Message, usage: reply?.Usage ?? miss.Usage, model: reply?.Model);
+                Unread(requestId, route, reply, miss.Message);
             }
             catch (Exception e) when (e is JsonException or InvalidOperationException or FormatException
                 or ArgumentOutOfRangeException)
             {
                 timer.Stop();
                 Report(e is JsonException ? "invalid JSON" : "unexpected response", usage: reply?.Usage, model: reply?.Model);
+                Unread(requestId, route, reply, e.Message);
             }
             catch (Exception e) when (e is HttpRequestException or TimeoutException or OperationCanceledException
                 or System.ComponentModel.Win32Exception or IOException)
@@ -393,6 +399,13 @@ public sealed partial class HerrickAI
         file?.Write(requestId, kind, details ?? attempt);
         // A failing callback must never cause a completed request to be sent again.
         try { OnAttempt?.Invoke(attempt); } catch (Exception) { }
+    }
+
+    // An answer that couldn't be used goes in the log with why, so it can be looked at later. No other answer does.
+    void Unread(string requestId, Route route, Reply? reply, string why)
+    {
+        if (string.IsNullOrWhiteSpace(reply?.Text)) return;
+        file?.Write(requestId, "unread", new { route.Id, why, text = reply.Text.Length > 100_000 ? reply.Text[..100_000] : reply.Text });
     }
 
     TypedSchema Schema<T>() => schemas.GetOrAdd(typeof(T), type => new TypedSchema(type));

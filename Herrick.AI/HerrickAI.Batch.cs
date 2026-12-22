@@ -201,11 +201,16 @@ public sealed partial class HerrickAI
                     read?.Invoke(id, clean.Text);
                 }
             }
-            catch (Miss failure) { error = failure.Message; }
+            catch (Miss failure)
+            {
+                error = failure.Message;
+                Unread(requestId, route, answer, failure.Message);
+            }
             catch (Exception failure) when (failure is JsonException or InvalidOperationException or FormatException
                 or ArgumentOutOfRangeException)
             {
                 error = "invalid batch response";
+                Unread(requestId, route, answer, failure.Message);
             }
             var attempt = new Attempt(requestId, route.Id, error ?? "ok", false, job.Provider, "batch",
                 answer?.Model ?? job.Model, route.Effort, PayAsYouGo: true, Usage: answer?.Usage, JsonRepair: clean?.Repair);

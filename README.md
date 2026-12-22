@@ -103,7 +103,7 @@ Claude Code answers until a quarter of its plan is left, then Azure answers, up 
 | `fetchQuota` | Top | `true` | Check free allowances before sending. |
 | `timeoutSeconds` | Top | `300` | How long a connection gets to answer. |
 | `cooldownSeconds` | Top | `300` | How long a failed connection waits when it gave no reset time. |
-| `logToFile` | Top | `false` | Write a daily log. It never holds prompts, answers or keys. |
+| `logToFile` | Top | `false` | Write a daily log. It never holds prompts or keys, and holds an answer only when it couldn't be used, with why. |
 | `logDirectory` | Top | `%LOCALAPPDATA%\Herrick.AI\logs` | Where the log goes. |
 
 A `monthlyBudget` needs a price for its model, and [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app) or `ai.SpentThisMonth` to count what was spent.
