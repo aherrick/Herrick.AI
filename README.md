@@ -107,7 +107,7 @@ Claude Code answers until a quarter of its plan is left, then Azure answers, up 
 | `logToFile` | Top | `false` | Write a daily log. It never holds prompts or keys, and holds an answer only when it couldn't be used, with why. |
 | `logDirectory` | Top | `%LOCALAPPDATA%\Herrick.AI\logs` | Where the log goes. |
 
-A `monthlyBudget` needs a price for its model, and [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app) or `ai.SpentThisMonth` to count what was spent.
+A `monthlyBudget` needs a price for its model, and [Herrick.AI.Desktop](https://github.com/aherrick/Herrick.AI#desktop-app) or `ai.SpentThisMonth` to count what was spent. The Desktop counts it by connection, such as `claude-api`, whichever app or key spent it, so a new key in an old connection's place starts with that connection's spending.
 
 ## Typed answers, images and streaming
 

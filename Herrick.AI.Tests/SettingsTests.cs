@@ -262,6 +262,8 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"ollama":{}}""", "Require a local model")]
     [InlineData("""{"ollama":{"model":"a","cli":{}}}""", "Reject a cli for a local model")]
     [InlineData("""{"ollama":{"model":"a","endpoint":"http://example.com:11434"}}""", "Reject a local server elsewhere")]
+    [InlineData("[]", "Reject settings that aren't one object")]
+    [InlineData("null", "Reject settings that are null")]
     public void BadSettingsAreRefused(string json, string reason)
     {
         var path = Write(json);

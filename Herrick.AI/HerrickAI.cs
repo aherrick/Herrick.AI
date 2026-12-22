@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using Herrick.AI.Providers;
 using Json.Schema;
 
@@ -230,7 +229,9 @@ public sealed class HerrickAI
                     model ?? route.Model, route.Effort, Bills(connection), skipped ? null : timer.ElapsedMilliseconds,
                     Wait(connection)?.Until, Priced(usage, connection), connection.Limits, repair);
                 attempts.Add(attempt);
-                Record(requestId, "attempt", attempt);
+                file?.Write(requestId, "attempt", attempt);
+                // A failing callback must never cause a completed request to be sent again.
+                try { OnAttempt?.Invoke(attempt); } catch (Exception) { }
             }
 
             if (Unavailable(connection) is { } unavailable)
@@ -394,13 +395,6 @@ public sealed class HerrickAI
                 limits = quota?.Limits, retryAt = Wait(connection)?.Until });
         }
         finally { connection.CheckGate.Release(); }
-    }
-
-    void Record(string requestId, string kind, Attempt attempt, object? details = null)
-    {
-        file?.Write(requestId, kind, details ?? attempt);
-        // A failing callback must never cause a completed request to be sent again.
-        try { OnAttempt?.Invoke(attempt); } catch (Exception) { }
     }
 
     // An answer that couldn't be used goes in the log with why, so it can be looked at later. No other answer does.

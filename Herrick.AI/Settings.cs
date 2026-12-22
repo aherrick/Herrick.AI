@@ -56,7 +56,7 @@ public sealed partial class Settings
             throw new JsonException("ai.json has settings from Herrick.AI 1. Change them like this:" +
                 string.Concat(outdated.Select(change => Environment.NewLine + "- " + change)));
         if (document.RootElement.ValueKind != JsonValueKind.Object)
-            return document.RootElement.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
+            throw new JsonException("Write the settings as one object, as in { \"claude\": { ... } }.");
         // A setting that no longer does anything is passed over, so a file written for an earlier version still loads.
         var root = JsonObject.Create(document.RootElement)!;
         var retired = root.Select(p => p.Key).Where(name => Retired.Contains(name, StringComparer.OrdinalIgnoreCase));

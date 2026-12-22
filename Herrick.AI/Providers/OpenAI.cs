@@ -73,9 +73,10 @@ internal abstract class ResponsesApi(Route route, string url) : ApiProvider(rout
 }
 
 /// <summary>OpenAI's API. With batch on, each request goes to its Batch API, in a file of its own.</summary>
-internal sealed class OpenAIApi(Route route) : ResponsesApi(route, "https://api.openai.com/v1/responses"), IBatchApi
+internal sealed class OpenAIApi(Route route) : ResponsesApi(route, Root + "responses"), IBatchApi
 {
-    public string BatchRoot => "https://api.openai.com/v1/";
+    const string Root = "https://api.openai.com/v1/";
+    public string BatchRoot => Root;
 
     // A batch is made from a file of requests, one per line, uploaded first.
     public async Task<string> SubmitAsync(BatchCall batch, object request, CancellationToken ct)
