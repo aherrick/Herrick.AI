@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
 
 namespace Herrick.AI.Providers;
 
@@ -21,7 +22,7 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
     static readonly Lock Starting = new();
     static HttpListener? listener;
     static byte[] secret = [];
-    static WebSocket? edge;
+    static Extension? extension;
     // The chat the last answer came from, which the next prompt continues. A prompt that goes wrong forgets it, so
     // the next one starts a new chat instead of trying that one again.
     string? chat;
@@ -41,25 +42,25 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
         await Chat.WaitAsync(ct);
         try
         {
-            var socket = await ConnectedAsync(call, ct);
-            await SendTextAsync(socket, JsonSerializer.Serialize(new
+            var connected = await ConnectedAsync(call, ct);
+            await SendTextAsync(connected.Socket, JsonSerializer.Serialize(new
             {
                 id, question = call.TextPrompt(), images, timeoutSeconds = (int)call.Timeout.TotalSeconds,
                 chat = Route.NewChat ? null : chat
             }), ct);
             chat = null;
-            // Pings come until the answer, or why there's none. Anything else is passed over.
+            // The answer comes, or why there's none. Anything else is passed over.
             while (true)
             {
-                var text = await ReadTextAsync(socket, ct);
-                if (text == "ping" || JsonNode.Parse(text) is not { } message || (string?)message["id"] != id) continue;
+                var text = await connected.Said.Reader.ReadAsync(ct);
+                if (JsonNode.Parse(text) is not { } message || (string?)message["id"] != id) continue;
                 if ((string?)message["error"] is { } error) throw new Miss(error, call.Later);
                 if ((string?)message["answer"] is not { } answer) continue;
                 chat = (string?)message["chat"];
                 return new(answer);
             }
         }
-        catch (WebSocketException)
+        catch (Exception e) when (e is WebSocketException or ChannelClosedException)
         {
             throw new Miss("Edge disconnected", call.Later);
         }
@@ -89,17 +90,25 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
     }
 
     // The extension connects as Edge starts, every 30 seconds after, and at once when its icon is clicked. When it
-    // hasn't in a few seconds, Edge may not be running, so it's started with no window. That does nothing if it is.
-    static async Task<WebSocket> ConnectedAsync(Call call, CancellationToken ct)
+    // hasn't in a few seconds and Edge isn't running, Edge is started minimized, since with no window it may not stay.
+    static async Task<Extension> ConnectedAsync(Call call, CancellationToken ct)
     {
         for (var second = 0; second < 90; second++)
         {
-            if (edge is { State: WebSocketState.Open } socket) return socket;
-            if (second == 3 && OperatingSystem.IsWindows())
-                Process.Start(new ProcessStartInfo("msedge", "--no-startup-window") { UseShellExecute = true })?.Dispose();
+            if (extension is { } connected) return connected;
+            if (second == 3 && OperatingSystem.IsWindows() && !EdgeRunning())
+                Process.Start(new ProcessStartInfo("msedge")
+                    { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized })?.Dispose();
             await Task.Delay(1000, ct);
         }
         throw new Miss("EdgeChat not connected", call.Later);
+    }
+
+    static bool EdgeRunning()
+    {
+        var running = Process.GetProcessesByName("msedge");
+        foreach (var each in running) each.Dispose();
+        return running.Length > 0;
     }
 
     // Each connection that proves it's the extension takes the place of any before it.
@@ -109,10 +118,12 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
     }
 
     // From an extension, and each side proves it knows the secret with an HMAC of a nonce. No one waits for this, so a
-    // connection that goes wrong is dropped.
+    // connection that goes wrong is dropped. Once paired, what the extension says is read as it comes, so a connection
+    // that ends is noticed before a prompt is sent to it.
     static async Task PairAsync(HttpListenerContext context)
     {
         WebSocket? socket = null;
+        Extension? connected = null;
         try
         {
             if (!context.Request.IsWebSocketRequest || context.Request.Url?.AbsolutePath != "/edge" ||
@@ -133,14 +144,28 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
                 return;
             }
             await SendTextAsync(socket, Sign("server" + nonce + client), timeout.Token);
-            Interlocked.Exchange(ref edge, socket)?.Abort();
+            connected = new(socket, Channel.CreateUnbounded<string>());
+            Interlocked.Exchange(ref extension, connected)?.Socket.Abort();
+            while (true)
+            {
+                // It pings every 20 seconds, so a minute without a word means it's gone.
+                using var quiet = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+                var text = await ReadTextAsync(socket, quiet.Token);
+                if (text != "ping") connected.Said.Writer.TryWrite(text);
+            }
         }
         catch (Exception e) when (e is WebSocketException or HttpListenerException or OperationCanceledException
             or IOException)
         {
             socket?.Abort();
+            if (connected == null) return;
+            connected.Said.Writer.TryComplete();
+            Interlocked.CompareExchange(ref extension, null, connected);
         }
     }
+
+    // The extension while it's connected, with what it has said that no prompt has read yet.
+    sealed record Extension(WebSocket Socket, Channel<string> Said);
 
     static string Sign(string text) => Convert.ToHexString(HMACSHA256.HashData(secret, Encoding.UTF8.GetBytes(text)));
 

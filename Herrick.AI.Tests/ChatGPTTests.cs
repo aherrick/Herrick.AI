@@ -89,6 +89,18 @@ public class ChatGPTTests : OfflineTest
         question = await ReplyAsync(edge, """{"answer":"Yes.","chat":"c4"}""");
         Assert.True(await second is { Text: "Yes." } && question["chat"] == null,
             "With newChat, every prompt starts a new chat");
+
+        // Edge closes between prompts, and its extension connects again once it's back.
+        edge.Abort();
+        await Task.Delay(200);
+        var waited = fresh.QueryAsync("Still there?");
+        using var back = await ConnectAsync();
+        nonce = await ReadAsync(back);
+        await SendAsync(back, client + "." + Sign("client" + nonce + client));
+        await ReadAsync(back);
+        await ReplyAsync(back, """{"answer":"Yes."}""");
+        Assert.True(await waited is { Text: "Yes." },
+            "A prompt sent while the extension is gone waits for it to connect again, instead of failing");
     }
 
     static string Sign(string text, string secret = Secret) =>
