@@ -118,7 +118,10 @@ function readReply(question) {
   const names = b => ['aria-label','title','data-testid'].map(a=>b.getAttribute(a)||'');
   const copies = controls.filter(b => !b.closest(user+',pre,code') && names(b).some(s=>/^copy(?: (?:response|message|text|answer|to clipboard)|-turn-action-button)?$/i.test(s)));
   const stop = controls.some(b=>names(b).some(s=>/^stop(?: generating| streaming| response|-button)?$/i.test(s)));
-  const stats = 'assistant=' + roles.length + ', markdown=' + blocks.length + ', copy=' + copies.length + ', stop=' + stop;
+  // What the page shows, for an error to say, and none of its text.
+  const stats = 'assistant=' + roles.length + ', user=' + all(user).length + ', markdown=' + blocks.length +
+    ', copy=' + copies.length + ', stop=' + stop + ', marked=' + document.querySelectorAll('[data-message-author-role],[data-turn]').length +
+    ', dialogs=' + document.querySelectorAll('[role="dialog"]').length + ', view=' + innerWidth + 'x' + innerHeight + ' ' + document.visibilityState;
   const textOf = e => {
     const clone = e.cloneNode(true);
     clone.querySelectorAll('button,[role="button"],svg,script,style,textarea,nav,aside,.sr-only,[aria-hidden="true"],[hidden],form').forEach(n=>n.remove());

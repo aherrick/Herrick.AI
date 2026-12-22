@@ -86,12 +86,14 @@ async function waitForReply(target, question, ws, start, limit) {
     }
     if (chat && url && chat !== url) {
       if (locked || verify) throw Error('Conversation switched after initialization. Tab left open.');
-      // New chats can move from a provisional route to a saved chat ID.
-      // Discard the old text and check the submitted prompt on the new page.
-      verify = true;
+      // A new chat moves from its local id to its saved one, and stays the same chat. After any other move, the old
+      // text is dropped, and the prompt has to be on the new page.
       last = '';
-      changedAt = Date.now();
-      from = url;
+      if (!url.startsWith('local-')) {
+        verify = true;
+        changedAt = Date.now();
+        from = url;
+      }
     }
     if (chat) url = chat;
     if (verify) {
@@ -137,7 +139,9 @@ function verifyPrompt(question, id) {
   if (!users.length)
     return [...root.querySelectorAll('div,p,span,pre')].some(el =>
       el.childElementCount < 4 && letters(el.textContent) === prompt && shown(el) &&
-      !el.closest('[data-message-author-role="assistant"],[data-turn="assistant"],.markdown')) || 'no prompt shown';
+      !el.closest('[data-message-author-role="assistant"],[data-turn="assistant"],.markdown')) ||
+      `no prompt shown, ${document.querySelectorAll('[data-message-author-role],[data-turn]').length} turns marked, ` +
+      `${document.querySelectorAll('[role="dialog"]').length} dialogs, ${innerWidth}x${innerHeight} ${document.visibilityState}`;
   const turns = users.filter(e => !users.some(other => other !== e && other.contains(e)));
   if (turns.length !== 1) return turns.length + ' prompts shown';
   // With images attached, the turn also holds them, so the prompt only has to be in it.
