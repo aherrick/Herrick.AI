@@ -44,15 +44,24 @@ async function askPage(question, images, continuing) {
         throw Error("No file upload input found. File inputs: " + (found.join(", ") || "none") +
           ". Buttons: " + (buttons.join(", ") || "none") + ". Nothing sent.");
       }
-      const shown = document.images.length;
+      // The images of a continued chat's earlier turns can still be loading, so they aren't counted.
+      const loose = () => [...document.images].filter(i => !i.closest("[data-message-author-role],[data-turn]")).length;
+      const shown = loose();
       const files = new DataTransfer();
       for (const { name, type, data } of images)
         files.items.add(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name, { type }));
       input.files = files.files;
       input.dispatchEvent(new Event("change", { bubbles: true }));
-      // Each image shows in the composer once it's attached. A prompt without them would be answered without them.
-      if (!await wait(() => document.images.length - shown >= images.length, 60000))
-        throw Error("The images didn't show in the composer. Nothing sent.");
+      // Each image shows in the composer once it's attached. A prompt without them would be answered without them, so
+      // it isn't sent, and the error says what the page said about them, which shows only for a moment.
+      let said = "";
+      if (!await wait(() => {
+        said = [...document.querySelectorAll('[role="alert"],[role="status"]')].map(e => e.innerText.trim())
+          .filter(Boolean).join(" ").slice(0, 200) || said;
+        return loose() - shown >= images.length;
+      }, 60000))
+        throw Error(`${loose() - shown} of the ${images.length} images showed in the composer` +
+          (said && `, and the page said: ${said.replace(/\.$/, "")}`) + ". Nothing sent.");
     }
 
     const box = locate() || editor;

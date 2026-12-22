@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "EdgeChat",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "Lets Herrick.AI ask ChatGPT in a background Edge tab.",
   "permissions": ["scripting", "alarms"],
   "host_permissions": ["https://chatgpt.com/*"],
