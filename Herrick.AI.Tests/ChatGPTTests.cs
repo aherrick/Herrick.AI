@@ -90,6 +90,14 @@ public class ChatGPTTests : OfflineTest
         Assert.True(await second is { Text: "Yes." } && question["chat"] == null,
             "With newChat, every prompt starts a new chat");
 
+        // The page shows a reply as Markdown, where a quote in a JSON string loses its backslash. The extension reads a
+        // code block as it was written, in its fences.
+        var json = fresh.QueryAsync(new Prompt("Describe it.") { Schema = """{"type":"object"}""" });
+        question = await ReplyAsync(edge, """{"answer":"Here it is:\n\n```\n{\"notes\":\"a \\\"bay\\\" window\"}\n```"}""");
+        Assert.True(((string?)question["question"])?.EndsWith("\nPut the JSON in a ```json code block.") == true &&
+            (await json).AsJson() == """{"notes":"a \"bay\" window"}""",
+            "JSON is asked for in a code block, and read from it");
+
         // Edge closes between prompts, and its extension connects again once it's back.
         edge.Abort();
         await Task.Delay(200);

@@ -31,6 +31,10 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
     {
         Listen(call);
         var id = Guid.NewGuid().ToString();
+        var question = call.TextPrompt();
+        // The answer is read off the page, where Markdown drops the backslash of a quote inside a JSON string. A code
+        // block shows it as written.
+        if (call.Prompt.Schema != null) question += "Put the JSON in a ```json code block.";
         // Each image is attached as a file, numbered as the text's note for it is. The extension stops waiting a little
         // before this call does, so it can say why.
         var images = await Task.WhenAll(call.Prompt.Parts.Select(part => part.ImagePath).OfType<string>()
@@ -45,7 +49,7 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
             var connected = await ConnectedAsync(call, ct);
             await SendTextAsync(connected.Socket, JsonSerializer.Serialize(new
             {
-                id, question = call.TextPrompt(), images, timeoutSeconds = (int)call.Timeout.TotalSeconds,
+                id, question, images, timeoutSeconds = (int)call.Timeout.TotalSeconds,
                 chat = Route.NewChat ? null : chat
             }), ct);
             chat = null;

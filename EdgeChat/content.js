@@ -125,7 +125,10 @@ function readReply(question) {
   const textOf = e => {
     const clone = e.cloneNode(true);
     clone.querySelectorAll('button,[role="button"],svg,script,style,textarea,nav,aside,.sr-only,[aria-hidden="true"],[hidden],form').forEach(n=>n.remove());
-    clone.querySelectorAll('br,p,li,div,pre,h1,h2,h3,h4,tr').forEach(n=>n.append('\n'));
+    // A code block's text is as the reply wrote it, which the Markdown around it isn't. It's read without its header,
+    // in the fences it had.
+    clone.querySelectorAll('pre').forEach(pre => pre.replaceWith('\n```\n' + (pre.querySelector('code') || pre).textContent + '\n```\n'));
+    clone.querySelectorAll('br,p,li,div,h1,h2,h3,h4,tr').forEach(n=>n.append('\n'));
     return clone.textContent.replace(/\n{3,}/g,'\n\n').trim();
   };
   const last = roles.at(-1);
