@@ -53,7 +53,7 @@ function connect() {
       const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: askPage, args: [question, images, !!chat] });
       if (injection?.result?.error) throw Error(injection.result.error);
       // Stop a little before Herrick.AI does, so it hears why.
-      const answer = await waitForReply({ tabId: tab.id }, ws, start, Math.max(60, timeoutSeconds - 10) * 1000);
+      const answer = await waitForReply({ tabId: tab.id }, ws, start, Math.max(60, timeoutSeconds - 10) * 1000, question);
       // The chat it's in, for the next prompt to continue.
       const current = await chrome.tabs.get(tab.id);
       ws.send(JSON.stringify({ id, answer, chat: new URL(current.url).pathname.match(/^\/c\/([^/]+)/)?.[1] }));
@@ -71,7 +71,12 @@ chrome.alarms.onAlarm.addListener(connect);
 chrome.alarms.create("reconnect", { periodInMinutes: 0.5 });
 connect();
 
-async function waitForReply(target, ws, start, limit) {
+async function waitForReply(target, ws, start, limit, question) {
+  // While its images upload, the prompt can show where the reply goes, so text that has the prompt's opening isn't the
+  // reply. It's compared in words alone, as the chat shows the prompt with its Markdown escaped. A short prompt is left
+  // out, as a reply could start the same way.
+  const words = text => text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const opening = words(question).slice(0, 60);
   let last = '', since = 0, state = 'waiting', url = '';
   while (Date.now() - start < limit) {
     await delay(750);
@@ -96,7 +101,9 @@ async function waitForReply(target, ws, start, limit) {
     } catch (e) { state = e.message; last = ''; continue; }
     if (snapshot?.error) throw Error(snapshot.error);
     state = snapshot?.state || 'no document';
-    if (!snapshot?.text || snapshot.streaming) { last = ''; continue; }
+    const prompt = opening.length >= 40 && words(snapshot?.text || '').includes(opening);
+    if (prompt) state += ', and the prompt shows where the reply goes';
+    if (!snapshot?.text || snapshot.streaming || prompt) { last = ''; continue; }
     if (last !== snapshot.text) { last = snapshot.text; since = Date.now(); continue; }
     if (Date.now() - since >= (snapshot.complete ? 1500 : 8000)) {
       const current = await chrome.tabs.get(target.tabId);
