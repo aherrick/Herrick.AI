@@ -94,13 +94,14 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
     }
 
     // The extension connects as Edge starts, every 30 seconds after, and at once when its icon is clicked. When it
-    // hasn't in a few seconds and Edge isn't running, Edge is started minimized, since with no window it may not stay.
+    // hasn't in a few seconds and Edge has no window, Edge opens one, minimized: Edge can keep running in the background
+    // with no window, and then its extensions don't run.
     static async Task<Extension> ConnectedAsync(Call call, CancellationToken ct)
     {
         for (var second = 0; second < 90; second++)
         {
             if (extension is { } connected) return connected;
-            if (second == 3 && OperatingSystem.IsWindows() && !EdgeRunning())
+            if (second == 3 && OperatingSystem.IsWindows() && !EdgeHasWindow())
                 Process.Start(new ProcessStartInfo("msedge")
                     { UseShellExecute = true, WindowStyle = ProcessWindowStyle.Minimized })?.Dispose();
             await Task.Delay(1000, ct);
@@ -108,11 +109,12 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
         throw new Miss("EdgeChat not connected", call.Later);
     }
 
-    static bool EdgeRunning()
+    static bool EdgeHasWindow()
     {
         var running = Process.GetProcessesByName("msedge");
+        var shown = running.Any(each => each.MainWindowHandle != 0);
         foreach (var each in running) each.Dispose();
-        return running.Length > 0;
+        return shown;
     }
 
     // Each connection that proves it's the extension takes the place of any before it.
