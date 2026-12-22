@@ -12,8 +12,8 @@ namespace Herrick.AI.Providers;
 /// <summary>
 /// ChatGPT at chatgpt.com in your own Edge, through the EdgeChat extension. Herrick.AI listens on 127.0.0.1:51749, the
 /// extension connects, and each proves to the other that it knows the secret in the extension's pair.js. Each prompt
-/// opens a background tab on the chat the last answer came from, or on a new chat, where its images are attached and
-/// its text sent, and the answer is read off the page.
+/// opens a tab in the extension's own Edge window, on the chat the last answer came from or on a new chat, where its
+/// images are attached and its text sent, and the answer is read off the page.
 /// </summary>
 internal sealed class ChatGPTBrowser(Route route) : Provider(route)
 {

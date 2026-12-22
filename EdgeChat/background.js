@@ -40,11 +40,8 @@ function connect() {
     busy = true;
     try {
       const start = Date.now();
-      // Herrick.AI names the chat its last answer came from, to continue it. With no Edge window open, the chat gets a
-      // window of its own, minimized, which stays, since Edge can close with its last window.
-      const url = "https://chatgpt.com/" + (chat ? "c/" + chat : "");
-      const tab = await chrome.tabs.create({ url, active: false }).catch(async () =>
-        (await chrome.windows.create({ url, focused: false, state: "minimized" })).tabs[0]);
+      // Herrick.AI names the chat its last answer came from, to continue it.
+      const tab = await openTab("https://chatgpt.com/" + (chat ? "c/" + chat : ""));
       for (let i = 0; i < 80; i++) {
         await delay(250);
         if ((await chrome.tabs.get(tab.id)).status === "complete") break;
@@ -57,7 +54,8 @@ function connect() {
       // The chat it's in, for the next prompt to continue.
       const current = await chrome.tabs.get(tab.id);
       ws.send(JSON.stringify({ id, answer, chat: new URL(current.url).pathname.match(/^\/c\/([^/]+)/)?.[1] }));
-      if (!current.active) await chrome.tabs.remove(tab.id).catch(() => {});
+      // The next prompt's tab replaces this one. One that went wrong stays, to show why.
+      await chrome.storage.session.set({ done: tab.id });
     } catch (e) {
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id, error: e.message }));
     } finally { busy = false; }
@@ -70,6 +68,22 @@ chrome.runtime.onInstalled.addListener(connect);
 chrome.alarms.onAlarm.addListener(connect);
 chrome.alarms.create("reconnect", { periodInMinutes: 0.5 });
 connect();
+
+// ChatGPT waits while its tab isn't showing: its images don't finish uploading and its reply doesn't come. So each
+// prompt opens as the tab showing in EdgeChat's own window, which is made once and kept, and must stay in view.
+async function openTab(url) {
+  const { windowId, done } = await chrome.storage.session.get(["windowId", "done"]);
+  const own = windowId && await chrome.windows.get(windowId).catch(() => null);
+  if (!own) {
+    const made = await chrome.windows.create({ url, focused: true });
+    await chrome.storage.session.set({ windowId: made.id });
+    return made.tabs[0];
+  }
+  if (own.state === "minimized") await chrome.windows.update(own.id, { state: "normal" });
+  const tab = await chrome.tabs.create({ windowId: own.id, url, active: true });
+  if (done) await chrome.tabs.remove(done).catch(() => {});
+  return tab;
+}
 
 async function waitForReply(target, ws, start, limit, question) {
   // While its images upload, the prompt can show where the reply goes, so text that has the prompt's opening isn't the
@@ -111,5 +125,6 @@ async function waitForReply(target, ws, start, limit, question) {
       return last;
     }
   }
-  throw Error('Reply not confirmed. ' + state + '. Tab left open.');
+  throw Error('Reply not confirmed. ' + state + (state.includes(' hidden')
+    ? ". ChatGPT waits while its tab is out of view, so keep EdgeChat's window in view" : '') + '. Tab left open.');
 }
