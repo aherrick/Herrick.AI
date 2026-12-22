@@ -111,14 +111,14 @@ async function askPage(question, images, continuing) {
   } catch (e) { return { error: e.message }; }
 }
 
-// Each check runs in the tab's current document, even after a navigation.
-function readReply(question) {
+// Each check runs in the tab's current document, even after a navigation. The answer is the last reply, once it's
+// below the last prompt.
+function readReply() {
   if (location.origin !== 'https://chatgpt.com') return { error: 'Unexpected tab origin' };
   const main = document.querySelector('main, [role="main"]') || document.body;
   if (!main) return { state: 'loading' };
   const visible = e => e.getClientRects().length > 0 && !e.closest('aside, nav, [hidden], [aria-hidden="true"], [role="dialog"], [contenteditable="true"]');
-  const all = (sel,root=main) => [...root.querySelectorAll(sel)].filter(visible);
-  const norm = s => s.replace(/\s+/g,' ').trim();
+  const all = sel => [...main.querySelectorAll(sel)].filter(visible);
   const user = '[data-message-author-role="user"],[data-turn="user"],[data-author="user"],[data-role="user"]';
   const assistant = '[data-message-author-role="assistant"],[data-turn="assistant"],[data-author="assistant"],[data-role="assistant"],[data-testid="assistant-message"]';
   const roles = all(assistant);
@@ -143,99 +143,11 @@ function readReply(question) {
   const last = roles.at(-1);
   const copy = copies.at(-1);
   // In a continued chat, the replies above this prompt aren't its answer.
-  if (last && all(user).at(-1)?.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_PRECEDING)
+  if (!last || all(user).at(-1)?.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_PRECEDING)
     return { text: '', complete: false, streaming: stop, state: stats + ', waiting for the reply' };
-  let text = '', complete = false;
-  // In the plain layout the controls mark the turn boundaries. Some builds
-  // render both messages with generic div/span nodes and a separate toolbar.
-  let method = 'none';
-  if (!last && copies.length >= 2 && !stop) {
-    const first = copies.at(-2);
-    const range = document.createRange();
-    range.setStartAfter(first);
-    range.setEndBefore(copy);
-    const skip = 'button,[role="button"],[role="toolbar"],svg,style,script,textarea,form,nav,aside,header,footer,.sr-only,[hidden],[aria-hidden="true"],[contenteditable="true"]';
-    const fragment = range.cloneContents();
-    fragment.querySelectorAll(skip).forEach(e => e.remove());
-    fragment.querySelectorAll('br,div,p,pre,li,h1,h2,h3,tr,blockquote').forEach(e=>e.append('\n'));
-    const clean = raw => raw.replace(/^\s*(?:ChatGPT said|Assistant):\s*/i,'').replace(/\n{3,}/g,'\n\n').trim();
-    const candidate = clean(fragment.textContent);
-    const prompt = norm(question);
-    if (candidate && norm(candidate)!==prompt && !norm(candidate).startsWith(prompt+' ')) {
-      text = candidate;
-      method = 'between-copy-controls';
-    }
-    // Toolbars can be siblings rendered after both turns in DOM order.
-    // Limit fallback text nodes to those physically between prompt and toolbar.
-    if (!text) {
-      const anchor = all('div,span,p,pre').find(e=>e.childElementCount<4 &&
-        !e.closest(skip) && norm(e.textContent)===prompt);
-      const bottom = copy.getBoundingClientRect().top;
-      if (anchor && bottom > anchor.getBoundingClientRect().bottom) {
-        const top = anchor.getBoundingClientRect().bottom;
-        const walker = document.createTreeWalker(main,NodeFilter.SHOW_TEXT);
-        const pieces = [];
-        for (let node=walker.nextNode();node;node=walker.nextNode()) {
-          if (!node.data.trim() || node.parentElement.closest(skip) || !visible(node.parentElement)) continue;
-          const r = document.createRange();
-          r.selectNodeContents(node);
-          const rect = r.getBoundingClientRect();
-          if (rect.height && rect.top >= top-1 && rect.bottom <= bottom+2)
-            pieces.push({top:rect.top,bottom:rect.bottom,value:node.data});
-        }
-        text = clean(pieces.map((p,i)=> (i && p.top>=pieces[i-1].bottom-1?'\n':'')+p.value).join(''));
-        if (text) method = 'visible-reply';
-      }
-    }
-    complete = !!text;
-  }
-  if (last) {
-    const parts = blocks.filter(b=>last.contains(b) && !blocks.some(o=>o!==b && last.contains(o) && o.contains(b)));
-    text = parts.length ? parts.map(textOf).join('\n\n') : textOf(last);
-    complete = !!copy && (last.contains(copy) || !!(last.compareDocumentPosition(copy) & 4));
-  }
-  // A completed reply has a row of actions underneath it. Walk up only
-  // to the smallest container with reply text, never the whole conversation.
-  if (!text && copy) {
-    for (let n=copy.parentElement; n && n!==main && n!==document.body; n=n.parentElement) {
-      if (n.querySelector(user+',textarea,[contenteditable="true"]') || n.closest(user)) break;
-      if (n.getAttribute('role')==='toolbar') continue;
-      const value = textOf(n);
-      if (!value || norm(value)===norm(question)) continue;
-      if (norm(value).startsWith(norm(question)+' ')) break;
-      if (!n.querySelector('p,pre,li,.markdown,[dir="auto"],[data-testid="message-content"]') && n.querySelectorAll('button').length < 2) continue;
-
-      text = value;
-      complete = true;
-      break;
-    }
-  }
-  if (!text && blocks.length) {
-    const b = blocks.at(-1);
-    if (norm(b.innerText)!==norm(question) && (copy || all(user).length || location.pathname.includes('/c/'))) {
-      text = b.innerText.trim();
-      complete = !!copy && !!(b.compareDocumentPosition(copy) & 4);
-    }
-  }
-  // Plain-text layout: take only visible reply paragraphs after the prompt
-  // and before the first response action, never the entire page.
-  let paragraphs = 0;
-  if (!text && location.pathname.includes('/c/')) {
-    const prompt = all('div,span,p,pre').filter(e => e.childElementCount < 4 &&
-      !e.closest('button,form,header,'+assistant) && norm(e.innerText || '')===norm(question)).at(-1);
-    if (prompt) {
-      const follows = (a,b) => !!(a.compareDocumentPosition(b) & 4) && !a.contains(b);
-      const action = controls.find(b => follows(prompt,b) && !b.closest('form,pre,code,'+user) &&
-        names(b).some(s => /copy|read aloud|share response|feedback/i.test(s)));
-      const parts = all('p,pre,li,h1,h2,h3,blockquote').filter(e => follows(prompt,e) &&
-        !e.closest('button,form,footer,header,'+user) && (!action || follows(e,action)) &&
-        !e.parentElement.closest('li,blockquote,pre') && norm(e.innerText || '')!==norm(question));
-      paragraphs = parts.length;
-      if (parts.length && action) {
-        text = parts.map(e=>e.innerText.trim()).filter(Boolean).join('\n\n');
-        complete = true;
-      }
-    }
-  }
-  return { text, complete, streaming: stop || (!complete && !!all('.result-streaming,[data-is-streaming="true"]').length), state: stats + ', paragraphs=' + paragraphs + ', mode=' + method + ', chars=' + text.length };
+  const parts = blocks.filter(b=>last.contains(b) && !blocks.some(o=>o!==b && last.contains(o) && o.contains(b)));
+  const text = parts.length ? parts.map(textOf).join('\n\n') : textOf(last);
+  // A finished reply has a row of actions under it, with a copy button.
+  const complete = !!copy && (last.contains(copy) || !!(last.compareDocumentPosition(copy) & 4));
+  return { text, complete, streaming: stop || (!complete && !!all('.result-streaming,[data-is-streaming="true"]').length), state: stats + ', chars=' + text.length };
 }
