@@ -176,6 +176,8 @@ public sealed partial class Settings
             throw new ArgumentException($"Give {id} the folder of the EdgeChat extension you loaded in Edge.");
         if (route.Workspace != null && route.Provider != "claude")
             throw new ArgumentException($"{id} has a workspace, which only Claude's api takes.");
+        if (route.Batch && route.Provider is not ("openai" or "claude" or "gemini"))
+            throw new ArgumentException($"{id} has batch on, which only OpenAI's, Claude's and Gemini's apis take.");
         // Gemini's CLI keeps one Google sign-in per computer, in the system's keyring, so no folder holds another.
         if (route.Home != null && route.Provider == "gemini")
             throw new ArgumentException($"{id} has a home, but Gemini's CLI keeps one sign-in per computer.");
@@ -251,7 +253,8 @@ public sealed record ProviderSettings(string Model, string? Effort = null,
         var apis = (Api ?? []).Select((api, i) => new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
             api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
             Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget,
-            BudgetResetsOn: api.BudgetResetsOn ?? 1) { Account = i + 1, Key = api.Key, Workspace = api.Workspace });
+            BudgetResetsOn: api.BudgetResetsOn ?? 1)
+            { Account = i + 1, Key = api.Key, Workspace = api.Workspace, Batch = api.Batch });
         return [.. clis.Concat(apis).Select(Settings.Valid)];
     }
 }
@@ -319,9 +322,13 @@ public sealed record CliSettings(string? CliPath = null, string? Model = null, s
 /// The day of the month its budget month starts, from 1 to 31, at local midnight, such as the day a monthly credit
 /// arrives. The 1st unless set. A shorter month starts it on its last day.
 /// </param>
+/// <param name="Batch">
+/// OpenAI's, Claude's and Gemini's APIs only: true to send each prompt to the API's batch service, at half the price.
+/// Its answer can take minutes or hours, up to a day, and the prompt waits for it, so send more prompts at once.
+/// </param>
 public sealed record ApiSettings(string Key, string? Endpoint = null, string? Model = null, string? Effort = null,
     bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null, string? Workspace = null,
-    int? BudgetResetsOn = null);
+    int? BudgetResetsOn = null, bool Batch = false);
 
 /// <summary>A model served on this machine, by Ollama or Foundry Local. Prompts stay here, and cost nothing.</summary>
 /// <param name="Model">The model to ask for, such as "qwen3-vl:8b". It must be installed.</param>

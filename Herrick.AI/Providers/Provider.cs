@@ -64,8 +64,17 @@ internal abstract class ApiProvider(Route route) : Provider(route)
     /// <summary>Reads this API's stream for one attempt.</summary>
     protected abstract Streamed NewStream();
 
-    public override async Task<Reply> SendAsync(Call call, CancellationToken ct) => await call.PostAsync(Url(call),
-        await BodyAsync(call, ct), Parse, call.Streams ? NewStream() : null, ct, Headers(call.Key));
+    public override async Task<Reply> SendAsync(Call call, CancellationToken ct) =>
+        await AnswerAsync(call, await BodyAsync(call, ct), Parse, ct);
+
+    /// <summary>
+    /// Sends one request and parses its answer: to the API, or with batch on, to its batch service as a batch of one,
+    /// which costs half as much and can take hours.
+    /// </summary>
+    protected async Task<Reply> AnswerAsync(Call call, object body, Func<JsonNode, Reply> parse, CancellationToken ct) =>
+        Route.Batch && this is IBatchApi batch
+            ? parse(await BatchCall.AnswerAsync(call, batch, body, Headers(call.Key), ct))
+            : await call.PostAsync(Url(call), body, parse, call.Streams ? NewStream() : null, ct, Headers(call.Key));
 
     /// <summary>Joins a reply's text blocks, leaving out thinking.</summary>
     protected static string TextOf(JsonNode? blocks) => string.Concat(blocks?.AsArray()

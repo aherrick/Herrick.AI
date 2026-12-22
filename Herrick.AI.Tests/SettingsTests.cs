@@ -255,6 +255,8 @@ public class SettingsTests : OfflineTest
     [InlineData("""{"reservePercent":-1,"claude":{"model":"a","cli":{}}}""", "Reject a negative reserve")]
     [InlineData("""{"claude":{"model":"a","api":{"key":"${KEY}","reservePercent":10}}}""", "Reject a reserve on an API")]
     [InlineData("""{"openai":{"model":"a","api":{"key":"${KEY}","workspace":"wrkspc_x"}}}""", "Reject a workspace on an API other than Claude's")]
+    [InlineData("""{"grok":{"model":"a","api":{"key":"${KEY}","batch":true}}}""", "Reject batch on an API without a batch service")]
+    [InlineData("""{"claude":{"model":"a","cli":{"batch":true}}}""", "Reject batch on a CLI")]
     [InlineData("""{"ollama":{"model":"auto"}}""", "Reject the removed auto model")]
     [InlineData("""{"foundryLocal":{"model":"AUTO","endpoint":"http://localhost:5272"}}""", "Reject auto in any case")]
     [InlineData("""{"ollama":{}}""", "Require a local model")]

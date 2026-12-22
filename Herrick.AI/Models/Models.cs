@@ -73,6 +73,12 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
 
     /// <summary>ChatGPT in Edge only: true to start a new chat for each prompt, instead of continuing the last one.</summary>
     internal bool NewChat { get; init; }
+
+    /// <summary>
+    /// OpenAI's, Claude's and Gemini's APIs only: true to send each prompt to the API's batch service, which costs half
+    /// as much and can take hours.
+    /// </summary>
+    internal bool Batch { get; init; }
 }
 
 /// <summary>A model's price in US dollars per million tokens, for the costs a provider doesn't report.</summary>
@@ -184,7 +190,7 @@ public sealed record Availability(Route Route, string Status, DateTimeOffset? Re
 /// <param name="Status">"ok", or the reason for the skip or failure.</param>
 /// <param name="Skipped">True when nothing was sent, as when an allowance is used up.</param>
 /// <param name="Provider">The connection's provider, such as "claude".</param>
-/// <param name="Mode">"cli", "browser", "api" or "local", or "batch" for batch work.</param>
+/// <param name="Mode">"cli", "browser", "api" or "local".</param>
 /// <param name="Model">The model that answered, as reported, or else the one asked for.</param>
 /// <param name="Effort">The reasoning level asked for.</param>
 /// <param name="PayAsYouGo">True when this attempt could be charged: an API, or a plan's paid overage.</param>

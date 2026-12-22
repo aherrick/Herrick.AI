@@ -48,7 +48,8 @@
     // ]
     // "api": {
     //   "key": "${HERRICK_AI_CLAUDE_KEY}",
-    //   "workspace": null   // the workspace to use, such as "wrkspc_01...", for a key that isn't scoped to one
+    //   "workspace": null,   // the workspace to use, such as "wrkspc_01...", for a key that isn't scoped to one
+    //   "batch": false       // true: each prompt goes to the batch service, at half the price, and waits hours if need be
     // }
   },
   "copilot": {

@@ -5,7 +5,7 @@ using Json.Schema;
 
 namespace Herrick.AI.Providers;
 
-/// <summary>Anthropic's Messages API. Native batches use Message Batches.</summary>
+/// <summary>Anthropic's Messages API. With batch on, each request goes to Message Batches.</summary>
 internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
 {
     // How much the model can write, which never changes, read from the Models API the first time a prompt needs it.
@@ -73,7 +73,8 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
         {
             JsonNode? message = null;
             Reply reply;
-            try { reply = await call.PostAsync(Url(call), body, doc => Parse(message = doc), null, ct, Headers(call.Key)); }
+            // With batch on, each turn is a batch of its own.
+            try { reply = await AnswerAsync(call, body, doc => Parse(message = doc), ct); }
             // A correction that fails still reports what the answers before it cost.
             catch (Miss miss) when (spent != null)
             {
@@ -177,37 +178,25 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
         return new(text, (string?)doc["model"], u == null ? null : new(input, u["output_tokens"].Long(), cached));
     }
 
-    public async Task<string> SubmitBatchAsync(BatchCall call, IReadOnlyList<(string Id, object Body)> requests,
-        CancellationToken ct)
+    public async Task<string> SubmitAsync(BatchCall batch, object request, CancellationToken ct) => BatchCall.Id(
+        await batch.PostAsync("messages/batches",
+            new { requests = new[] { new { custom_id = "prompt", @params = request } } }, ct), "id");
+
+    public async Task<JsonNode?> EndedAsync(BatchCall batch, string id, CancellationToken ct)
     {
-        var job = await call.PostAsync("messages/batches", new
-            { requests = requests.Select(r => new { custom_id = r.Id, @params = r.Body }) }, ct);
-        return call.SubmittedId(job, "id");
+        var job = await batch.GetAsync("messages/batches/" + Uri.EscapeDataString(id), ct);
+        return (string?)job["processing_status"] == "ended" ? job : null;
     }
 
-    public Task<JsonNode> ReadBatchAsync(BatchCall call, string id, CancellationToken ct) =>
-        call.GetAsync("messages/batches/" + Uri.EscapeDataString(id), ct);
-
-    public BatchStatus BatchStatus(JsonNode job)
+    // A request that succeeded has its message. One that errored has the error the API would have given, and one
+    // that didn't run was canceled or expired.
+    public async Task<JsonNode> AnswerAsync(BatchCall batch, string id, JsonNode ended, CancellationToken ct)
     {
-        var state = job["processing_status"]?.ToString() ?? "unknown";
-        return new(state, state == "ended");
-    }
-
-    public async Task<IReadOnlyList<BatchReply>> ReadBatchResultsAsync(BatchCall call, BatchJob handle, JsonNode job,
-        CancellationToken ct)
-    {
-        var id = job["id"]?.ToString() ?? throw new JsonException("Missing batch ID.");
-        var rows = await call.LinesAsync("messages/batches/" + Uri.EscapeDataString(id) + "/results", ct);
-        return [.. rows.Select(row =>
-        {
-            var key = row["custom_id"]?.ToString() ?? throw new JsonException("Missing result ID.");
-            var result = row["result"];
-            return result?["type"]?.ToString() == "succeeded" && result["message"] != null
-                ? new BatchReply(key, result["message"], null)
-                : new BatchReply(key, null, result?["error"]?["error"]?["type"]?.ToString() ??
-                    result?["type"]?.ToString() ?? "unknown error");
-        })];
+        var rows = await batch.LinesAsync("messages/batches/" + Uri.EscapeDataString(id) + "/results", ct);
+        var result = rows.FirstOrDefault()?["result"];
+        return (string?)result?["type"] == "succeeded" && result["message"] is { } message ? message
+            : throw BatchCall.Failed((string?)result?["type"] ?? "without a result",
+                (string?)result?["error"]?["error"]?["message"]);
     }
 }
 

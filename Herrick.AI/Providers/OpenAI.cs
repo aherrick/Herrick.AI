@@ -72,55 +72,47 @@ internal abstract class ResponsesApi(Route route, string url) : ApiProvider(rout
     }
 }
 
-/// <summary>OpenAI's API. Native batches upload a JSONL file and finish within 24 hours.</summary>
+/// <summary>OpenAI's API. With batch on, each request goes to its Batch API, in a file of its own.</summary>
 internal sealed class OpenAIApi(Route route) : ResponsesApi(route, "https://api.openai.com/v1/responses"), IBatchApi
 {
     public string BatchRoot => "https://api.openai.com/v1/";
 
-    public async Task<string> SubmitBatchAsync(BatchCall call, IReadOnlyList<(string Id, object Body)> requests,
-        CancellationToken ct)
+    // A batch is made from a file of requests, one per line, uploaded first.
+    public async Task<string> SubmitAsync(BatchCall batch, object request, CancellationToken ct)
     {
-        var jsonl = string.Join("\n", requests.Select(r => JsonSerializer.Serialize(new
-            { custom_id = r.Id, method = "POST", url = "/v1/responses", body = r.Body }, Call.Wire))) + "\n";
-        var bytes = Encoding.UTF8.GetBytes(jsonl);
-        if (bytes.Length > BatchCall.MaxBytes) throw new ArgumentException("V1 batch input exceeds 16 MiB.");
+        var line = JsonSerializer.Serialize(
+            new { custom_id = "prompt", method = "POST", url = "/v1/responses", body = request }, Call.Wire) + "\n";
         using var form = new MultipartFormDataContent();
         form.Add(new StringContent("batch"), "purpose");
-        form.Add(new ByteArrayContent(bytes), "file", "requests.jsonl");
-        var upload = await call.JsonAsync(HttpMethod.Post, "files", form, false, ct);
-        call.InputFileId = upload["id"]?.ToString() ?? throw new JsonException("Missing batch input file ID.");
-        var job = await call.PostAsync("batches", new
-            { input_file_id = call.InputFileId, endpoint = "/v1/responses", completion_window = "24h" }, ct);
-        return call.SubmittedId(job, "id");
+        form.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(line)), "file", "request.jsonl");
+        var file = BatchCall.Id(await batch.PostAsync("files", form, ct), "id");
+        return BatchCall.Id(await batch.PostAsync("batches",
+            new { input_file_id = file, endpoint = "/v1/responses", completion_window = "24h" }, ct), "id");
     }
 
-    public Task<JsonNode> ReadBatchAsync(BatchCall call, string id, CancellationToken ct) =>
-        call.GetAsync("batches/" + Uri.EscapeDataString(id), ct);
-
-    public BatchStatus BatchStatus(JsonNode job)
+    public async Task<JsonNode?> EndedAsync(BatchCall batch, string id, CancellationToken ct)
     {
-        var state = job["status"]?.ToString() ?? "unknown";
-        return new(state, state is "completed" or "failed" or "expired" or "cancelled");
+        var job = await batch.GetAsync("batches/" + Uri.EscapeDataString(id), ct);
+        return (string?)job["status"] is "completed" or "failed" or "expired" or "cancelled" ? job : null;
     }
 
-    public async Task<IReadOnlyList<BatchReply>> ReadBatchResultsAsync(BatchCall call, BatchJob handle, JsonNode job,
-        CancellationToken ct)
+    // The answer is in the batch's output file, or why there is none in its error file. A batch that failed as a whole,
+    // as when its file was refused, has neither, and says why itself.
+    public async Task<JsonNode> AnswerAsync(BatchCall batch, string id, JsonNode ended, CancellationToken ct)
     {
-        var replies = new List<BatchReply>();
-        foreach (var field in new[] { "output_file_id", "error_file_id" })
-        {
-            if (job[field]?.ToString() is not { Length: > 0 } file) continue;
-            foreach (var row in await call.LinesAsync("files/" + Uri.EscapeDataString(file) + "/content", ct))
-            {
-                var id = row["custom_id"]?.ToString() ?? throw new JsonException("Missing batch result ID.");
-                var response = row["response"];
-                var code = (int?)response?["status_code"];
-                replies.Add(code is >= 200 and < 300 && response?["body"] != null
-                    ? new(id, response["body"], null)
-                    : new(id, null, row["error"]?["code"]?.ToString() ?? $"HTTP {code?.ToString() ?? "unknown"}"));
-            }
-        }
-        return replies;
+        foreach (var file in new[] { (string?)ended["output_file_id"], (string?)ended["error_file_id"] })
+            if (file is { Length: > 0 })
+                foreach (var row in await batch.LinesAsync("files/" + Uri.EscapeDataString(file) + "/content", ct))
+                {
+                    var response = row["response"];
+                    var code = (int?)response?["status_code"];
+                    if (code is >= 200 and < 300 && response?["body"] is { } body) return body;
+                    throw row["error"] is JsonObject error
+                        ? BatchCall.Failed((string?)error["code"] ?? "error", (string?)error["message"])
+                        : BatchCall.Failed($"HTTP {code}", (string?)response?["body"]?["error"]?["message"]);
+                }
+        throw BatchCall.Failed((string?)ended["status"] ?? "failed",
+            (string?)(ended["errors"]?["data"] as JsonArray)?.FirstOrDefault()?["message"]);
     }
 }
 

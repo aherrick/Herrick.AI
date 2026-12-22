@@ -1,98 +1,78 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Herrick.AI;
 
-/// <summary>A native batch API: submit many requests as one job, then check on it and read its results later.</summary>
+/// <summary>
+/// An API's batch service, which answers for half the price of asking the API, but can take hours. With batch on, each
+/// request goes to it as a batch of one, and the attempt waits for the answer.
+/// </summary>
 internal interface IBatchApi
 {
-    /// <summary>The API's base URL; job paths are relative to it.</summary>
+    /// <summary>The API's base URL, which a batch call's paths are relative to.</summary>
     string BatchRoot { get; }
-    Task<string> SubmitBatchAsync(BatchCall call, IReadOnlyList<(string Id, object Body)> requests, CancellationToken ct);
-    Task<JsonNode> ReadBatchAsync(BatchCall call, string id, CancellationToken ct);
-    BatchStatus BatchStatus(JsonNode job);
-    Task<IReadOnlyList<BatchReply>> ReadBatchResultsAsync(BatchCall call, BatchJob handle, JsonNode job, CancellationToken ct);
-}
-
-internal sealed record BatchReply(string Id, JsonNode? Body, string? Error);
-
-/// <summary>The provider definitely refused the job, so trying the next batch API cannot double-charge.</summary>
-internal sealed class BatchRejected(int status, DateTimeOffset? retryAt)
-    : HttpRequestException($"HTTP {status}", null, (System.Net.HttpStatusCode)status)
-{
-    public DateTimeOffset? RetryAt { get; } = retryAt;
+    /// <summary>Submits a batch of one request, and returns the batch's ID.</summary>
+    Task<string> SubmitAsync(BatchCall batch, object request, CancellationToken ct);
+    /// <summary>The batch, once it has ended, or null while it runs.</summary>
+    Task<JsonNode?> EndedAsync(BatchCall batch, string id, CancellationToken ct);
+    /// <summary>The request's answer, from a batch that has ended. A request that failed is a miss.</summary>
+    Task<JsonNode> AnswerAsync(BatchCall batch, string id, JsonNode ended, CancellationToken ct);
 }
 
 /// <summary>
-/// HTTP for one batch API. While a call creates a job, any failure whose outcome is uncertain becomes a
-/// <see cref="BatchSubmissionException"/>, so the caller never resubmits work that may already be running.
+/// One request as a batch of one: submitted, checked on every minute until it ends, and its answer read. A failure
+/// is a miss, as it is for the API.
 /// </summary>
-internal sealed class BatchCall(HttpClient http, string provider, string root, (string Name, string Value)[] headers,
-    TimeProvider clock)
+internal sealed class BatchCall(Call call, string root, (string Name, string Value)[] headers)
 {
-    public const int MaxBytes = 16 * 1024 * 1024;
-    public string? InputFileId { get; set; }
+    /// <summary>
+    /// How long to wait for a batch. Claude's and OpenAI's batch services end a batch they couldn't finish in a day,
+    /// and Gemini's in two, so this only stops waiting for one that never says it ended.
+    /// </summary>
+    public static readonly TimeSpan Wait = TimeSpan.FromDays(3);
+    static readonly TimeSpan CheckEvery = TimeSpan.FromMinutes(1);
 
-    public string SubmittedId(JsonNode doc, string property) => doc[property]?.ToString() is { Length: > 0 } id ? id
-        : throw new BatchSubmissionException(provider, InputFileId, new JsonException("Missing batch job ID."));
-
-    public Task<JsonNode> GetAsync(string path, CancellationToken ct) =>
-        JsonAsync(HttpMethod.Get, path, null, false, ct);
-
-    public Task<JsonNode> PostAsync(string path, object body, CancellationToken ct)
+    /// <summary>Sends a request to the API's batch service, and waits for its answer.</summary>
+    public static async Task<JsonNode> AnswerAsync(Call call, IBatchApi api, object request,
+        (string Name, string Value)[] headers, CancellationToken ct)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(body, Call.Wire);
-        if (bytes.Length > MaxBytes) throw new ArgumentException("V1 batches are limited to 16 MiB of encoded input.");
-        return JsonAsync(HttpMethod.Post, path, new ByteArrayContent(bytes)
-            { Headers = { ContentType = new("application/json") } }, true, ct);
-    }
-
-    public async Task<JsonNode> JsonAsync(HttpMethod method, string path, HttpContent? content, bool createsJob,
-        CancellationToken ct)
-    {
-        using var response = await SendAsync(method, path, content, createsJob, ct);
-        try
+        var batch = new BatchCall(call, api.BatchRoot, headers);
+        var id = await api.SubmitAsync(batch, request, ct);
+        while (true)
         {
-            return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))
-                ?? throw new JsonException("Missing batch response.");
-        }
-        catch (Exception error) when (createsJob && error is not BatchSubmissionException)
-        {
-            throw new BatchSubmissionException(provider, InputFileId, error);
+            // The batch is paid for, and checking on it is free, so a check that fails for a reason that can pass,
+            // such as a dropped connection or a busy service, is tried again a minute later.
+            try
+            {
+                if (await api.EndedAsync(batch, id, ct) is { } ended) return await api.AnswerAsync(batch, id, ended, ct);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or IOException or
+                OperationCanceledException or Miss { RetryAt: not null }) { }
+            await Task.Delay(CheckEvery, call.Clock, ct);
         }
     }
 
-    public async Task<IReadOnlyList<JsonNode>> LinesAsync(string path, CancellationToken ct)
-    {
-        using var response = await SendAsync(HttpMethod.Get, path, null, false, ct);
-        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
-        var lines = new List<JsonNode>();
-        while (await reader.ReadLineAsync(ct) is { } line)
-            if (!string.IsNullOrWhiteSpace(line)) lines.Add(JsonNode.Parse(line) ?? throw new JsonException("Missing result."));
-        return lines;
-    }
+    public async Task<JsonNode> GetAsync(string path, CancellationToken ct) =>
+        Json(await call.RequestAsync(HttpMethod.Get, root + path, null, ct, headers));
 
-    async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content, bool createsJob,
-        CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        using var request = new HttpRequestMessage(method, root + path) { Content = content };
-        foreach (var (name, value) in headers) request.Headers.Add(name, value);
-        try
-        {
-            var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
-            if (response.IsSuccessStatusCode) return response;
-            var code = (int)response.StatusCode;
-            var retry = response.Headers.RetryAfter;
-            var until = retry?.Date ?? (retry?.Delta is { } delay ? clock.GetUtcNow() + delay : (DateTimeOffset?)null);
-            response.Dispose();
-            if (code is 400 or 401 or 402 or 403 or 404 or 413 or 422 or 429) throw new BatchRejected(code, until);
-            throw new HttpRequestException($"Batch HTTP {code}");
-        }
-        catch (BatchRejected) { throw; }
-        catch (Exception error) when (createsJob && error is HttpRequestException or OperationCanceledException or IOException)
-        {
-            throw new BatchSubmissionException(provider, InputFileId, error);
-        }
-    }
+    public Task<JsonNode> PostAsync(string path, object body, CancellationToken ct) =>
+        PostAsync(path, JsonContent.Create(body, options: Call.Wire), ct);
+
+    public async Task<JsonNode> PostAsync(string path, HttpContent content, CancellationToken ct) =>
+        Json(await call.RequestAsync(HttpMethod.Post, root + path, content, ct, headers));
+
+    /// <summary>A file of JSON lines, such as a batch's results.</summary>
+    public async Task<IEnumerable<JsonNode>> LinesAsync(string path, CancellationToken ct) =>
+        Call.JsonLines(await call.RequestAsync(HttpMethod.Get, root + path, null, ct, headers));
+
+    static JsonNode Json(string text) => JsonNode.Parse(text) ?? throw new JsonException("Empty response.");
+
+    /// <summary>The ID a new batch or file was given, in the property its API names it with.</summary>
+    public static string Id(JsonNode created, string property) =>
+        (string?)created[property] is { Length: > 0 } id ? id : throw new JsonException("Missing batch ID.");
+
+    /// <summary>Why a request in a batch has no answer, in the batch service's own words.</summary>
+    public static Miss Failed(string kind, string? reason = null) =>
+        new(string.IsNullOrWhiteSpace(reason) ? "batch " + kind : $"batch {kind}: {Call.OneLine(reason)}");
 }

@@ -20,7 +20,7 @@ namespace Herrick.AI;
 /// errors, such as rate-limit headers. Either way, an exhausted connection, or a plan down to its reserve, waits until
 /// its reported reset. Nothing is estimated.
 /// </remarks>
-public sealed partial class HerrickAI
+public sealed class HerrickAI
 {
     // A free check starts a CLI, so a reading is reused for this long unless a reported reset passes first.
     static readonly TimeSpan QuotaCacheTime = TimeSpan.FromSeconds(60);
@@ -75,7 +75,7 @@ public sealed partial class HerrickAI
     public Func<Route, decimal>? SpentThisMonth { get; set; }
     /// <summary>Called just before a connection is sent a prompt.</summary>
     public Action<Route>? OnAttemptStarting { get; set; }
-    /// <summary>Called for every skip, failure and answer, including batch work.</summary>
+    /// <summary>Called for every skip, failure and answer.</summary>
     public Action<Attempt>? OnAttempt { get; set; }
     /// <summary>Read free allowances before trying a connection. Starts from settings.</summary>
     public bool FetchQuota { get; set; }
@@ -267,15 +267,17 @@ public sealed partial class HerrickAI
             Reply? reply = null;
             // Once part of an answer has been passed on, no other connection can take over.
             var wrote = false;
+            Action<string>? write = stream == null ? null : text =>
+            {
+                wrote = true;
+                stream(text);
+            };
             try
             {
-                await using var call = new Call(http, settings, Clock, prompt, Key(route), stream == null ? null : text =>
-                {
-                    wrote = true;
-                    stream(text);
-                });
+                // A batch answers whole, so it isn't asked to stream, and it may take far longer than an API.
+                await using var call = new Call(http, settings, Clock, prompt, Key(route), route.Batch ? null : write);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(call.Timeout);
+                timeout.CancelAfter(route.Batch ? BatchCall.Wait : call.Timeout);
                 file?.Write(requestId, "start", new
                 {
                     route.Id, route.Model, route.Effort, PayAsYouGo = Bills(connection),
@@ -289,7 +291,7 @@ public sealed partial class HerrickAI
                 if (reply.Limits != null) connection.Remember(reply.Limits, false, Now, Later);
                 if (string.IsNullOrWhiteSpace(reply.Text)) throw new Miss("empty response");
                 // A connection that can't stream gives its answer whole.
-                if (!wrote) call.Write(reply.Text);
+                if (!wrote) write?.Invoke(reply.Text);
                 CleanJson? clean = null;
                 if (read != null)
                 {
@@ -351,12 +353,13 @@ public sealed partial class HerrickAI
         return connection.Wait(Now);
     }
 
-    // A cost the provider didn't report comes from the connection's price. An attempt that bills has its cost in
-    // CostUsd; one a plan or a local model covered has what it would have cost in ApiEquivalentUsd.
+    // A cost the provider didn't report comes from the connection's price, which a batch pays half of. An attempt
+    // that bills has its cost in CostUsd; one a plan or a local model covered has what it would have cost in
+    // ApiEquivalentUsd.
     Usage? Priced(Usage? usage, Connection connection)
     {
         if (usage == null) return null;
-        var price = connection.Route.Price?.Of(usage);
+        var price = connection.Route.Price?.Of(usage) / (connection.Route.Batch ? 2 : 1);
         return Bills(connection)
             ? usage with { CostUsd = usage.CostUsd ?? usage.ApiEquivalentUsd ?? price, ApiEquivalentUsd = null }
             : usage with { ApiEquivalentUsd = usage.ApiEquivalentUsd ?? price };

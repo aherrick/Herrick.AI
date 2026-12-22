@@ -93,6 +93,7 @@ Claude Code answers until a quarter of its plan is left, then Azure answers, up 
 | `key` | `api` | Required | The API key. `"${NAME}"` reads an environment variable. |
 | `endpoint` | `api`, `foundryLocal`, `ollama` | The usual one | The URL of Azure Foundry, an OpenAI-compatible API or a local server. |
 | `workspace` | `claude`'s `api` | None | For a key that isn't scoped to a workspace. |
+| `batch` | `openai`'s, `claude`'s or `gemini`'s `api` | `false` | Sends each prompt to the [batch service](https://github.com/aherrick/Herrick.AI#batches), at half the price. |
 | `allowPayAsYouGo` | Top, `cli`, `api` | `false`, or `true` on an `api` | Lets a plan use paid overage. `false` turns an `api` off. |
 | `reservePercent` | Top, `cli` | `0` | How much of each plan window to keep for yourself. |
 | `monthlyBudget` | `cli`, `api` | None | The most it may spend a month, in US dollars. |
@@ -139,19 +140,22 @@ Every result has `Usage`, `Limits` and `Attempts`. `ai.GetAvailabilityAsync()` s
 
 ## Batches
 
-```csharp
-var job = await ai.SubmitBatchAsync<House>(
-[
-    new("front", "Describe this house.", ["front.jpg"]),
-    new("back", "Describe this house.", ["back.jpg"])
-]);
+Three APIs answer for half the price through their batch services:
 
-if ((await ai.GetBatchStatusAsync(job)).IsCompleted)
-    foreach (var item in await ai.GetBatchResultsAsync<House>(job))
-        Console.WriteLine(item.Response?.Data.Color ?? item.Error);
+| Provider | Batch |
+| --- | --- |
+| `openai` `api` | Yes, OpenAI's Batch API |
+| `claude` `api` | Yes, Claude's Message Batches |
+| `gemini` `api` | Yes, Gemini's Batch API |
+| `grok`, `azureFoundry` and `openaiCompatible` APIs, every `cli`, `chatgpt`, `foundryLocal` and `ollama` | No: `batch` on one is refused |
+
+Turn it on for an `api`:
+
+```jsonc
+"claude": { "model": "claude-opus-5-5", "api": { "key": "${MY_CLAUDE_KEY}", "batch": true } }
 ```
 
-The OpenAI, Claude and Gemini APIs run batches for less money, but can take hours. Without one, the items run one at a time through your other connections.
+Each prompt then goes to the batch service on its own, and `QueryAsync` waits for the answer, checking once a minute. An answer can take minutes or hours, up to a day, so send more prompts at once to keep up.
 
 ## Desktop app
 

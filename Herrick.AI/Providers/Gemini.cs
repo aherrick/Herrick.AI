@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace Herrick.AI.Providers;
 
-/// <summary>Google's Gemini API. Native batches send and return their requests inline.</summary>
+/// <summary>Google's Gemini API. With batch on, each request goes to its Batch API.</summary>
 internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
 {
     public string BatchRoot => "https://generativelanguage.googleapis.com/v1beta/";
@@ -67,55 +67,41 @@ internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
             u["promptTokenCount"].Long(), output, u["cachedContentTokenCount"].Long()));
     }
 
-    public async Task<string> SubmitBatchAsync(BatchCall call, IReadOnlyList<(string Id, object Body)> requests,
-        CancellationToken ct)
-    {
-        var job = await call.PostAsync("models/" + Uri.EscapeDataString(Model) + ":batchGenerateContent", new
+    public async Task<string> SubmitAsync(BatchCall batch, object request, CancellationToken ct) => BatchCall.Id(
+        await batch.PostAsync("models/" + Uri.EscapeDataString(Model) + ":batchGenerateContent", new
         {
             batch = new
             {
                 display_name = "Herrick.AI",
-                input_config = new { requests = new { requests = requests.Select(r =>
-                    new { request = r.Body, metadata = new { key = r.Id } }) } }
+                input_config = new
+                {
+                    requests = new { requests = new[] { new { request, metadata = new { key = "prompt" } } } }
+                }
             }
-        }, ct);
-        return call.SubmittedId(job, "name");
+        }, ct), "name");
+
+    // A batch's name is batches/ and its ID.
+    public async Task<JsonNode?> EndedAsync(BatchCall batch, string id, CancellationToken ct)
+    {
+        var job = await batch.GetAsync("batches/" + Uri.EscapeDataString(id["batches/".Length..]), ct);
+        return (bool?)job["done"] == true || State(job) is "JOB_STATE_SUCCEEDED" or "JOB_STATE_FAILED" or
+            "JOB_STATE_CANCELLED" or "JOB_STATE_EXPIRED" or "BATCH_STATE_SUCCEEDED" or "BATCH_STATE_FAILED" or
+            "BATCH_STATE_CANCELLED" or "BATCH_STATE_EXPIRED" ? job : null;
     }
 
-    public Task<JsonNode> ReadBatchAsync(BatchCall call, string id, CancellationToken ct) =>
-        call.GetAsync("batches/" + Uri.EscapeDataString(id["batches/".Length..]), ct);
+    static string State(JsonNode job) => (string?)job["metadata"]?["state"] ?? (string?)job["state"] ?? "unknown";
 
-    public BatchStatus BatchStatus(JsonNode job)
+    // The answer, or why there is none, is inside the batch. A batch that failed as a whole has neither, and says why
+    // itself.
+    public Task<JsonNode> AnswerAsync(BatchCall batch, string id, JsonNode ended, CancellationToken ct)
     {
-        var state = job["metadata"]?["state"]?.ToString() ?? job["state"]?.ToString() ?? "unknown";
-        return new(state, (bool?)job["done"] == true ||
-            state is "JOB_STATE_SUCCEEDED" or "JOB_STATE_FAILED" or "JOB_STATE_CANCELLED" or "JOB_STATE_EXPIRED" or
-                "BATCH_STATE_SUCCEEDED" or "BATCH_STATE_FAILED" or "BATCH_STATE_CANCELLED" or "BATCH_STATE_EXPIRED");
-    }
-
-    public Task<IReadOnlyList<BatchReply>> ReadBatchResultsAsync(BatchCall call, BatchJob handle, JsonNode job,
-        CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        var inline = job["response"]?["inlinedResponses"] ?? job["output"]?["inlinedResponses"] ??
-            job["dest"]?["inlinedResponses"];
-        var rows = inline as JsonArray ?? inline?["inlinedResponses"] as JsonArray;
-        if (rows == null)
-        {
-            if (job["response"]?["responsesFile"] != null || job["dest"]?["fileName"] != null)
-                throw new NotSupportedException("V1 Gemini batches support inline results only.");
-            return Task.FromResult<IReadOnlyList<BatchReply>>([]);
-        }
-        if (rows.Count != handle.RequestIds.Count && rows.Any(row => row?["metadata"]?["key"] == null))
-            throw new JsonException("Gemini returned an incomplete unkeyed result list.");
-        IReadOnlyList<BatchReply> replies = [.. rows.Select((row, index) =>
-        {
-            var id = row?["metadata"]?["key"]?.ToString() ?? handle.RequestIds[index];
-            return row?["response"] != null ? new BatchReply(id, row["response"], null) :
-                new BatchReply(id, null, row?["error"]?["status"]?.ToString() ??
-                    row?["error"]?["code"]?.ToString() ?? "unknown error");
-        })];
-        return Task.FromResult(replies);
+        var inline = ended["response"]?["inlinedResponses"] ?? ended["output"]?["inlinedResponses"] ??
+            ended["dest"]?["inlinedResponses"];
+        var row = (inline as JsonArray ?? inline?["inlinedResponses"] as JsonArray)?.FirstOrDefault();
+        if (row?["response"] is { } response) return Task.FromResult(response);
+        throw row?["error"] is JsonObject error
+            ? BatchCall.Failed((string?)error["status"] ?? "error", (string?)error["message"])
+            : BatchCall.Failed(State(ended), (string?)ended["error"]?["message"]);
     }
 }
 

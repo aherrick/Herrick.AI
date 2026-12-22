@@ -37,6 +37,7 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
     public Prompt Prompt => prompt;
     public string Key => key;
     public TimeSpan Timeout => TimeSpan.FromSeconds(settings.TimeoutSeconds);
+    public TimeProvider Clock => clock;
     public DateTimeOffset Now => clock.GetUtcNow();
     public DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
     public string Folder => (folder ??= Directory.CreateTempSubdirectory("herrick-ai-")).FullName;
@@ -105,12 +106,22 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
     // ---- HTTP ----
 
     /// <summary>Reads JSON from an API, sent with its headers. A failure is a miss, as it is for a post.</summary>
-    public async Task<JsonNode> GetAsync(string url, CancellationToken ct, params (string Name, string Value)[] headers)
-    {
-        using var message = new HttpRequestMessage(HttpMethod.Get, url);
-        using var response = await SendAsync(message, headers, ct);
-        return JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))
+    public async Task<JsonNode> GetAsync(string url, CancellationToken ct, params (string Name, string Value)[] headers) =>
+        JsonNode.Parse(await RequestAsync(HttpMethod.Get, url, null, ct, headers))
             ?? throw new JsonException("Empty response.");
+
+    /// <summary>
+    /// Sends a request with its headers, and reads the answer's text. It gets the time a connection has to answer, so
+    /// one that hangs can't hold up a batch, which waits far longer. A failure is a miss, as it is for a post.
+    /// </summary>
+    public async Task<string> RequestAsync(HttpMethod method, string url, HttpContent? content, CancellationToken ct,
+        params (string Name, string Value)[] headers)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(Timeout);
+        using var message = new HttpRequestMessage(method, url) { Content = content };
+        using var response = await SendAsync(message, headers, timeout.Token);
+        return await response.Content.ReadAsStringAsync(timeout.Token);
     }
 
     /// <summary>
@@ -170,9 +181,14 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
                 if (message?.GetValueKind() == JsonValueKind.String) reason = message.GetValue<string>();
             }
             catch (JsonException) { }
-        if (string.IsNullOrWhiteSpace(reason)) return $"HTTP {code}";
+        return string.IsNullOrWhiteSpace(reason) ? $"HTTP {code}" : $"HTTP {code}: {OneLine(reason)}";
+    }
+
+    /// <summary>A reason a provider gave, on one line and cut short, as an attempt's status holds it.</summary>
+    public static string OneLine(string reason)
+    {
         reason = string.Join(' ', reason.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        return $"HTTP {code}: {(reason.Length > 200 ? reason[..199] + "…" : reason)}";
+        return reason.Length > 200 ? reason[..199] + "…" : reason;
     }
 
     // Each event's JSON, from a "data:" line of server-sent events or a line of its own. Blank lines, event names and
@@ -246,7 +262,7 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         finally { Stop(process); }
     }
 
-    /// <summary>The JSON objects in a CLI's line-by-line output.</summary>
+    /// <summary>The JSON objects in output of one per line, such as a CLI's or a batch's results.</summary>
     public static IEnumerable<JsonNode> JsonLines(string output)
     {
         foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))

@@ -140,16 +140,4 @@ public class BudgetTests : OfflineTest
         Assert.True(result.Provider == "grok" && result.Attempts is [{ Id: "grok-cli", Status: "ok" }],
             "A plan goes before a budget, wherever it is written");
     }
-
-    [Fact]
-    public async Task ABudgetRunsABatchOnePromptAtATime()
-    {
-        var stub = new Stub((req, _) =>
-            req.RequestUri!.AbsolutePath == "/v1/responses" ? Ok(Good) : throw new Exception("A budget paid for a native batch"));
-        using var http = new HttpClient(stub);
-        var client = new HerrickAI(new() { OpenAI = Budgeted(5) }, http) { SpentThisMonth = _ => 0 };
-        var job = await client.SubmitBatchAsync([new BatchRequest("a", "one"), new BatchRequest("b", "two")]);
-        Assert.True(job.IsIndividual && (await client.GetBatchResultsAsync(job)).All(r => r.Response?.Text == "hello") &&
-            stub.Calls == 2, "A batch's cost is known only later, so a budget runs its prompts one at a time instead");
-    }
 }
