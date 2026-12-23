@@ -24,7 +24,7 @@ internal sealed class FoundryLocalServer(Route route) : LocalServer(route)
         var system = string.Join("\n\n", new[] { call.Prompt.Instructions,
             call.Prompt.Schema == null ? null : Call.SchemaInstruction + " " + call.Prompt.Schema }.OfType<string>());
         var content = call.Prompt.HasImages
-            ? (object)await call.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct)
+            ? (object)await call.Prompt.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct)
             : string.Join("\n", call.Prompt.Parts.Select(p => p.Value));
         return await call.PostAsync(server + "/v1/chat/completions",
             new { model = Model, messages = ChatCompletions.Messages(system.Length > 0 ? system : null, content),

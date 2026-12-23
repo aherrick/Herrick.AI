@@ -10,13 +10,14 @@ namespace Herrick.AI;
 /// Sends prompts to Herrick.AI.Desktop on this computer. It answers with the connections in this app's own ai.json,
 /// sent with every request, or in the Desktop's own when the app has none. Apps share what the Desktop learns about
 /// each plan and key, and its dashboard shows what each one used. Answers, attempts and errors are the same as
-/// <see cref="HerrickAI"/>'s. Create one and keep it.
+/// <see cref="HerrickAI"/>'s, and a prompt sent while the Desktop isn't running throws
+/// <see cref="UnavailableException"/> too. Create one and keep it.
 /// </summary>
 /// <example><code>
 /// var ai = new HerrickDesktop("my-app");
 /// var house = await ai.QueryAsync&lt;House&gt;("Describe this house.", ["front.jpg"]);
 /// </code></example>
-public sealed class HerrickDesktop
+public sealed class HerrickDesktop : HerrickClient
 {
     /// <summary>Where Herrick.AI.Desktop listens, unless its settings say otherwise.</summary>
     public static readonly Uri DefaultUrl = new("http://localhost:7341/");
@@ -40,88 +41,12 @@ public sealed class HerrickDesktop
     }
 
     /// <summary>
-    /// When no connection can be tried, as when every allowance is used up or Herrick.AI.Desktop isn't running, wait
-    /// until one can, and send the prompt then, instead of throwing <see cref="UnavailableException"/>. It still
-    /// throws when a connection was tried and failed, or when none says when it can be tried again. Off by default.
-    /// Cancel to stop waiting.
-    /// </summary>
-    public bool WaitForAvailability { get; set; }
-    /// <summary>The clock for waiting. Replace it only in tests.</summary>
-    public TimeProvider Clock { get; init; } = TimeProvider.System;
-    /// <summary>
     /// This app's own ai.json, sent with every request so the Desktop answers with its connections. It is read each
     /// time, so an edit applies to the next prompt, and its keys stay the ${NAME} written, which the Desktop fills in.
     /// By default, ai.json in the working directory or beside the app. Null, or a file that isn't there: the Desktop's
     /// own settings.
     /// </summary>
     public string? SettingsPath { get; init; } = Settings.AppFile();
-
-    /// <summary>Sends a prompt.</summary>
-    /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
-    public Task<Result> QueryAsync(string prompt, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt), null, null, ct);
-
-    /// <summary>Sends a prompt followed by images: JPEG, PNG or WebP files.</summary>
-    /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
-    public Task<Result> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt, images), null, null, ct);
-
-    /// <summary>Sends text and images in your order, with any instructions and JSON schema.</summary>
-    /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
-    public Task<Result> QueryAsync(Prompt prompt, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(prompt);
-        return SendAsync(prompt, null, null, ct);
-    }
-
-    /// <summary>
-    /// Sends a prompt, and returns the answer as it is written. A connection that can't stream, such as Codex, gives
-    /// its answer in one piece.
-    /// </summary>
-    public ResultStream StreamAsync(string prompt, CancellationToken ct = default) => Stream(Prompt.From(prompt), ct);
-
-    /// <summary>Sends a prompt followed by images, and returns the answer as it is written.</summary>
-    public ResultStream StreamAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        Stream(Prompt.From(prompt, images), ct);
-
-    /// <summary>
-    /// Sends text and images in your order, with any instructions, and returns the answer as it is written. A JSON
-    /// answer must be read whole, so leave the schema out.
-    /// </summary>
-    public ResultStream StreamAsync(Prompt prompt, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(prompt);
-        return Stream(prompt, ct);
-    }
-
-    ResultStream Stream(Prompt prompt, CancellationToken ct)
-    {
-        HerrickAI.Validate(prompt);
-        if (prompt.Schema != null) throw new ArgumentException("A JSON answer must be read whole: use QueryAsync for one.");
-        return new((write, token) => SendAsync(prompt, null, write, token), ct);
-    }
-
-    /// <summary>Asks for a <typeparamref name="T"/>: its JSON schema is enforced, and the answer read into one.</summary>
-    /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
-    public Task<Result<T>> QueryAsync<T>(string prompt, CancellationToken ct = default) =>
-        QueryAsync<T>(Prompt.From(prompt), ct);
-
-    /// <summary>Asks for a <typeparamref name="T"/> about a prompt followed by images.</summary>
-    /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
-    public Task<Result<T>> QueryAsync<T>(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        QueryAsync<T>(Prompt.From(prompt, images), ct);
-
-    /// <summary>Asks for a <typeparamref name="T"/> about text and images in your order. Leave the prompt's schema out.</summary>
-    /// <exception cref="UnavailableException">No connection answered, or the Desktop isn't running. Its attempts say why.</exception>
-    public async Task<Result<T>> QueryAsync<T>(Prompt prompt, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(prompt);
-        if (prompt.Schema != null) throw new ArgumentException("Leave Schema out when asking for a type: the type is the schema.");
-        var schema = TypedSchema.Of<T>();
-        T data = default!;
-        var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), null, ct);
-        return new(result, data);
-    }
 
     /// <summary>
     /// What each connection this app's prompts would go to has left, in the order tried, without sending a prompt.
@@ -168,46 +93,24 @@ public sealed class HerrickDesktop
         DateTimeOffset? CheckedAt, IReadOnlyList<Limit>? Limits, decimal? SpentThisMonth, int? BudgetResetsOn,
         DateTimeOffset? BudgetResetsAt, int? Account = null);
 
-    // With a stream, the Desktop sends the answer as it is written, and its text goes to the stream.
-    async Task<Result> SendAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)
+    // With a stream, the Desktop sends the answer as it is written.
+    private protected override async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, Action<string>? stream,
+        CancellationToken ct)
     {
-        ct.ThrowIfCancellationRequested();
-        HerrickAI.Validate(prompt);
         JsonNode? schema = null;
         if (prompt.Schema != null)
             try { schema = JsonNode.Parse(prompt.Schema); }
             catch (JsonException e) { throw new ArgumentException("Schema is not valid JSON.", nameof(prompt), e); }
         // The OpenAI chat format: instructions as the system message, then the text and images in order.
-        var content = new List<object>();
-        foreach (var part in prompt.Parts)
-            content.Add(part.ImagePath is { } path
-                ? ChatCompletions.ImagePart(new(Call.Mime(path), Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))))
-                : ChatCompletions.TextPart(part.Value!));
+        var content = await prompt.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct);
         var body = JsonSerializer.Serialize(new
         {
             model = "herrick-ai",
             messages = ChatCompletions.Messages(prompt.Instructions, content),
-            response_format = schema == null ? null : new
-            {
-                type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
-            },
+            response_format = ChatCompletions.ResponseFormat(schema),
             stream = stream == null ? (bool?)null : true
         }, Call.Wire);
 
-        while (true)
-        {
-            try { return await SendOnceAsync(body, read, stream, ct); }
-            // Only when nothing was sent: a prompt that failed could fail again each time a connection reopens.
-            catch (UnavailableException e) when (WaitForAvailability && e.Attempts.All(a => a.Skipped) &&
-                e.RetryAt is { } retry)
-            {
-                await Task.Delay(HerrickAI.Pause(retry, Clock.GetUtcNow()), Clock, ct);
-            }
-        }
-    }
-
-    async Task<Result> SendOnceAsync(string body, Action<string>? read, Action<string>? stream, CancellationToken ct)
-    {
         using var request = Request(HttpMethod.Post, "v1/chat/completions");
         request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         HttpResponseMessage response;

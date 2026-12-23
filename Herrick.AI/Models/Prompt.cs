@@ -36,7 +36,24 @@ public sealed record Prompt
     internal static Prompt From(string text, IEnumerable<string>? images = null) =>
         new([Part.Text(text), .. (images ?? []).Select(Part.Image)]);
 
-    internal bool HasImages => Parts.Any(p => p.ImagePath != null);
+    /// <summary>The image files, in prompt order.</summary>
+    internal IEnumerable<string> Images => Parts.Select(part => part.ImagePath).OfType<string>();
+
+    internal bool HasImages => Images.Any();
+
+    /// <summary>Builds a provider's content list, in prompt order. Instructions are not part of it.</summary>
+    internal async Task<List<object>> PartsAsync(Func<string, object> text, Func<Call.Image, object> image,
+        CancellationToken ct)
+    {
+        var parts = new List<object>();
+        foreach (var part in Parts)
+        {
+            parts.Add(part.ImagePath is { } path
+                ? image(new(Call.Mime(path), Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))))
+                : text(part.Value!));
+        }
+        return parts;
+    }
 }
 
 /// <summary>

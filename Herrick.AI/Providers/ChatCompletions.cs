@@ -14,16 +14,13 @@ internal abstract class ChatCompletionsApi(Route route) : ApiProvider(route)
 
     public override async Task<object> BodyAsync(Call call, CancellationToken ct)
     {
-        var content = await call.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct);
+        var content = await call.Prompt.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct);
         return new
         {
             model = Model,
             messages = ChatCompletions.Messages(call.Prompt.Instructions, content),
             reasoning_effort = Effort,
-            response_format = call.Schema is not { } schema ? null : new
-            {
-                type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
-            },
+            response_format = ChatCompletions.ResponseFormat(call.Schema),
             stream = call.Streams ? true : (bool?)null,
             stream_options = call.Streams ? new { include_usage = true } : null
         };
@@ -68,6 +65,12 @@ internal static class ChatCompletions
 
     public static object TextPart(string text) => new { type = "text", text };
     public static object ImagePart(Call.Image image) => new { type = "image_url", image_url = new { url = image.Url } };
+
+    /// <summary>What asks for JSON that matches a schema, or null without one.</summary>
+    public static object? ResponseFormat(JsonNode? schema) => schema == null ? null : new
+    {
+        type = "json_schema", json_schema = new { name = "answer", strict = true, schema }
+    };
 
     /// <summary>The system message, when there are instructions, then the user's content.</summary>
     public static object[] Messages(string? system, object content) => system == null

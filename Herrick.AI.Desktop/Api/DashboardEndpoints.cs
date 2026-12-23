@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Herrick.AI.Desktop.Data;
 using Herrick.AI.Desktop.Services;
 using Microsoft.AspNetCore.Builder;
@@ -36,11 +35,7 @@ static class DashboardEndpoints
         {
             HerrickAI client;
             try { client = gateway.For(context.Request); }
-            // Settings that read as JSON but can't be used, such as an AI with neither cli nor api, are the app's to fix.
-            catch (Exception e) when (e is JsonException or ArgumentException)
-            {
-                return Results.BadRequest(new { error = new { message = "The app's ai.json: " + e.Message } });
-            }
+            catch (ArgumentException e) { return Results.BadRequest(new { error = new { message = e.Message } }); }
             return Results.Ok((await client.GetAvailabilityAsync(refresh == true, ct)).Select(c => Connection(c, db)));
         });
     }

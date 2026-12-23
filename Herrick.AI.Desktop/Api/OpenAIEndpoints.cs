@@ -23,8 +23,6 @@ static partial class OpenAIEndpoints
     [GeneratedRegex("^data:image/(png|jpeg|webp);base64,", RegexOptions.IgnoreCase)]
     private static partial Regex DataUrl();
 
-    sealed class BadRequest(string message) : Exception(message);
-
     sealed record Chat(Prompt Prompt, bool Json, bool Stream, bool StreamUsage);
 
     public static void MapOpenAI(this WebApplication app)
@@ -41,28 +39,28 @@ static partial class OpenAIEndpoints
     {
         var ct = context.RequestAborted;
         Gateway.App.Value = App(context.Request);
-        HerrickAI client;
-        try { client = gateway.For(context.Request); }
-        catch (Exception e) when (e is JsonException or ArgumentException)
-        {
-            return Error(400, "The app's ai.json: " + e.Message, "invalid_request_error");
-        }
         var folder = Directory.CreateTempSubdirectory("herrick-ai-desktop-");
         try
         {
+            var client = gateway.For(context.Request);
             var chat = await ReadAsync(context.Request, folder.FullName, ct);
             if (chat.Stream && !chat.Json)
             {
-                await StreamAsync(context.Response, client.StreamAsync(chat.Prompt, ct), chat.StreamUsage, ct);
+                var answer = client.StreamAsync(chat.Prompt, ct);
+                await StreamAsync(context.Response, answer, () => answer.Result, chat.StreamUsage, ct);
                 return Results.Empty;
             }
             var result = await client.QueryAsync(chat.Prompt, ct);
             var text = chat.Json ? JsonOrText(result) : result.Text;
             context.Response.Headers["x-herrick-connection"] = result.Route.Id;
-            return chat.Stream ? Events(result, text, chat.StreamUsage) : Results.Json(Completion(result, text));
+            if (!chat.Stream)
+            {
+                return Results.Json(Completion(result, text));
+            }
+            await StreamAsync(context.Response, new[] { text }.ToAsyncEnumerable(), () => result, chat.StreamUsage, ct);
+            return Results.Empty;
         }
-        catch (BadRequest e) { return Error(400, e.Message, "invalid_request_error"); }
-        // The SDK rejects an empty prompt or an unsupported image type.
+        // The app's ai.json, the request or its prompt can't be used.
         catch (ArgumentException e) { return Error(400, e.Message, "invalid_request_error"); }
         catch (UnavailableException e)
         {
@@ -84,21 +82,21 @@ static partial class OpenAIEndpoints
 
     static async Task<Chat> ReadAsync(HttpRequest request, string folder, CancellationToken ct)
     {
-        if (!request.HasJsonContentType()) throw new BadRequest("Send the request as JSON.");
+        if (!request.HasJsonContentType()) throw new ArgumentException("Send the request as JSON.");
         JsonNode? body;
         try { body = await JsonNode.ParseAsync(request.Body, cancellationToken: ct); }
-        catch (JsonException) { throw new BadRequest("The request is not valid JSON."); }
-        if (Get(body, "messages") is not JsonArray { Count: > 0 } messages) throw new BadRequest("Send at least one message.");
+        catch (JsonException) { throw new ArgumentException("The request is not valid JSON."); }
+        if (Get(body, "messages") is not JsonArray { Count: > 0 } messages) throw new ArgumentException("Send at least one message.");
         if (Get(body, "tools") is JsonArray { Count: > 0 } || Get(body, "functions") != null)
-            throw new BadRequest("Tool calls are not supported.");
+            throw new ArgumentException("Tool calls are not supported.");
         if (Get(body, "n") is JsonValue n && n.TryGetValue<double>(out var choices) && choices > 1)
-            throw new BadRequest("Only one choice is supported.");
+            throw new ArgumentException("Only one choice is supported.");
         var format = Get(body, "response_format");
         var type = Text(Get(format, "type"));
         if (type is not (null or "text" or "json_object" or "json_schema"))
-            throw new BadRequest("Only the text, json_object and json_schema response formats are supported.");
+            throw new ArgumentException("Only the text, json_object and json_schema response formats are supported.");
         var schema = type != "json_schema" ? null : Get(Get(format, "json_schema"), "schema") as JsonObject
-            ?? throw new BadRequest("A json_schema response format needs its schema.");
+            ?? throw new ArgumentException("A json_schema response format needs its schema.");
 
         // Each message's text and images, in its own order. Empty text is left out, as some APIs refuse it.
         var instructions = new List<string>();
@@ -129,15 +127,15 @@ static partial class OpenAIEndpoints
                                 said.Add(Part.Image(await SaveImageAsync(Text(Get(image, "url")) ?? Text(image), folder, images++, ct)));
                                 hasImage = true;
                                 break;
-                            default: throw new BadRequest("Only text and image_url content parts are supported.");
+                            default: throw new ArgumentException("Only text and image_url content parts are supported.");
                         }
                     break;
-                default: throw new BadRequest("Message content must be a string or a list of parts.");
+                default: throw new ArgumentException("Message content must be a string or a list of parts.");
             }
             var role = Text(Get(message, "role")) ?? "user";
             if (role is "system" or "developer")
             {
-                if (hasImage) throw new BadRequest("Put images in user messages.");
+                if (hasImage) throw new ArgumentException("Put images in user messages.");
                 if (text.Length > 0) instructions.Add(text.ToString());
             }
             else if (role.Length > 0 && said.Count > 0) turns.Add((role, said));
@@ -159,10 +157,10 @@ static partial class OpenAIEndpoints
     static async Task<string> SaveImageAsync(string? url, string folder, int index, CancellationToken ct)
     {
         var match = url == null ? Match.Empty : DataUrl().Match(url);
-        if (!match.Success) throw new BadRequest("Send images as PNG, JPEG or WebP data: URLs.");
+        if (!match.Success) throw new ArgumentException("Send images as PNG, JPEG or WebP data: URLs.");
         byte[] bytes;
         try { bytes = Convert.FromBase64String(url![match.Length..]); }
-        catch (FormatException) { throw new BadRequest("An image is not valid base64."); }
+        catch (FormatException) { throw new ArgumentException("An image is not valid base64."); }
         var type = match.Groups[1].Value.ToLowerInvariant();
         var path = Path.Combine(folder, $"image-{index + 1}.{(type == "jpeg" ? "jpg" : type)}");
         await File.WriteAllBytesAsync(path, bytes, ct);
@@ -171,7 +169,7 @@ static partial class OpenAIEndpoints
 
     static object Completion(Result result, string text) => new
     {
-        id = Id(result), @object = "chat.completion", created = Created(), model = result.Model,
+        id = "chatcmpl-" + result.Attempts[^1].RequestId, @object = "chat.completion", created = Created(), model = result.Model,
         choices = new[] { new { index = 0, message = new { role = "assistant", content = text }, finish_reason = "stop" } },
         usage = Usage(result),
         herrick = Herrick(result)
@@ -184,28 +182,11 @@ static partial class OpenAIEndpoints
         connection = result.Route.Id, account = result.Route.Account, model = result.Route.Model, attempts = result.Attempts
     };
 
-    // A JSON answer is checked whole, so a streaming client receives it as one chunk.
-    static IResult Events(Result result, string text, bool withUsage) => Results.Stream(async body =>
-    {
-        string id = Id(result), model = result.Model;
-        var created = Created();
-        var events = new List<object>
-        {
-            new { id, @object = "chat.completion.chunk", created, model, choices = new[]
-                { new { index = 0, delta = (object)new { role = "assistant", content = text }, finish_reason = (string?)null } } },
-            new { id, @object = "chat.completion.chunk", created, model, choices = new[]
-                { new { index = 0, delta = (object)new { }, finish_reason = (string?)"stop" } } }
-        };
-        if (withUsage)
-            events.Add(new { id, @object = "chat.completion.chunk", created, model, choices = Array.Empty<object>(), usage = Usage(result) });
-        foreach (var data in events) await body.WriteAsync(Encoding.UTF8.GetBytes($"data: {JsonSerializer.Serialize(data)}\n\n"));
-        await body.WriteAsync(Encoding.UTF8.GetBytes("data: [DONE]\n\n"));
-    }, "text/event-stream");
-
     // The answer as it is written. Nothing is sent before its first piece, so a prompt no connection can answer still
     // gets an error status. A connection that fails after that ends the stream with an error chunk instead. Chunks
     // name the model herrick-ai, as the connection is known only at the end, in the herrick object.
-    static async Task StreamAsync(HttpResponse response, ResultStream answer, bool withUsage, CancellationToken ct)
+    static async Task StreamAsync(HttpResponse response, IAsyncEnumerable<string> answer, Func<Result> whole,
+        bool withUsage, CancellationToken ct)
     {
         await using var pieces = answer.GetAsyncEnumerator(ct);
         var more = await pieces.MoveNextAsync();
@@ -233,7 +214,7 @@ static partial class OpenAIEndpoints
             await SendAsync(ErrorBody("The answer stopped partway: " + e.Message, "failed", e.Attempts));
             return;
         }
-        var result = answer.Result;
+        var result = whole();
         await SendAsync(new { id, @object = "chat.completion.chunk", created, model = ModelId, choices = Choices(new { }, "stop"),
             herrick = Herrick(result) });
         if (withUsage)
@@ -246,7 +227,6 @@ static partial class OpenAIEndpoints
         ? new { prompt_tokens = input, completion_tokens = output, total_tokens = input + output }
         : null;
 
-    static string Id(Result result) => "chatcmpl-" + result.Attempts[^1].RequestId;
     static long Created() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
     static string JsonOrText(Result result)

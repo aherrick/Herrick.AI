@@ -19,7 +19,7 @@ namespace Herrick.AI;
 /// errors, such as rate-limit headers. Either way, an exhausted connection, or a plan down to its reserve, waits until
 /// its reported reset. Nothing is estimated.
 /// </remarks>
-public sealed class HerrickAI
+public sealed class HerrickAI : HerrickClient
 {
     // A free check starts a CLI, so a reading is reused for this long unless a reported reset passes first.
     static readonly TimeSpan QuotaCacheTime = TimeSpan.FromSeconds(60);
@@ -78,14 +78,6 @@ public sealed class HerrickAI
     public Action<Attempt>? OnAttempt { get; set; }
     /// <summary>Read free allowances before trying a connection. Starts from settings.</summary>
     public bool FetchQuota { get; set; }
-    /// <summary>
-    /// When no connection can be tried, as when every allowance is used up, wait until the first one can, and send the
-    /// prompt then, instead of throwing <see cref="UnavailableException"/>. It still throws when a connection was
-    /// tried and failed, or when none says when it can be tried again. Off by default. Cancel to stop waiting.
-    /// </summary>
-    public bool WaitForAvailability { get; set; }
-    /// <summary>The clock for cooldowns and resets. Replace it only in tests.</summary>
-    public TimeProvider Clock { get; init; } = TimeProvider.System;
     /// <summary>Today's diagnostic log, when logToFile is on.</summary>
     public string? LogPath => file?.PathToday;
     /// <summary>Why the diagnostic log could not be written, if it could not.</summary>
@@ -93,76 +85,6 @@ public sealed class HerrickAI
 
     DateTimeOffset Now => Clock.GetUtcNow();
     DateTimeOffset Later => Now.AddSeconds(settings.CooldownSeconds);
-
-    /// <summary>Sends a prompt to the first connection that can answer it.</summary>
-    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
-    public Task<Result> QueryAsync(string prompt, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt), null, null, ct);
-
-    /// <summary>Sends a prompt followed by images (JPEG, PNG or WebP files) to the first connection that can answer it.</summary>
-    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
-    public Task<Result> QueryAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        SendAsync(Prompt.From(prompt, images), null, null, ct);
-
-    /// <summary>
-    /// Sends text and images in your order, with any instructions and JSON schema, to the first connection that can
-    /// answer it. With a schema, only an answer that matches it comes back.
-    /// </summary>
-    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
-    public Task<Result> QueryAsync(Prompt prompt, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(prompt);
-        return SendAsync(prompt, prompt.Schema is { } schema ? Contract(schema) : null, null, ct);
-    }
-
-    /// <summary>
-    /// Sends a prompt to the first connection that can answer it, and returns the answer as it is written. A connection
-    /// that can't stream, such as Codex, gives its answer in one piece.
-    /// </summary>
-    public ResultStream StreamAsync(string prompt, CancellationToken ct = default) => Stream(Prompt.From(prompt), ct);
-
-    /// <summary>Sends a prompt followed by images, and returns the answer as it is written.</summary>
-    public ResultStream StreamAsync(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        Stream(Prompt.From(prompt, images), ct);
-
-    /// <summary>
-    /// Sends text and images in your order, with any instructions, and returns the answer as it is written. A JSON
-    /// answer must be read whole, so leave the schema out.
-    /// </summary>
-    public ResultStream StreamAsync(Prompt prompt, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(prompt);
-        return Stream(prompt, ct);
-    }
-
-    ResultStream Stream(Prompt prompt, CancellationToken ct)
-    {
-        Validate(prompt);
-        if (prompt.Schema != null) throw new ArgumentException("A JSON answer must be read whole: use QueryAsync for one.");
-        return new((write, token) => SendAsync(prompt, null, write, token), ct);
-    }
-
-    /// <summary>Asks for a <typeparamref name="T"/>: its JSON schema is sent where supported, and the answer validated.</summary>
-    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
-    public Task<Result<T>> QueryAsync<T>(string prompt, CancellationToken ct = default) =>
-        QueryAsync<T>(Prompt.From(prompt), ct);
-
-    /// <summary>Asks for a <typeparamref name="T"/> about a prompt followed by images.</summary>
-    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
-    public Task<Result<T>> QueryAsync<T>(string prompt, IEnumerable<string> images, CancellationToken ct = default) =>
-        QueryAsync<T>(Prompt.From(prompt, images), ct);
-
-    /// <summary>Asks for a <typeparamref name="T"/> about text and images in your order. Leave the prompt's schema out.</summary>
-    /// <exception cref="UnavailableException">No connection answered. Its attempts say why.</exception>
-    public async Task<Result<T>> QueryAsync<T>(Prompt prompt, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(prompt);
-        if (prompt.Schema != null) throw new ArgumentException("Leave Schema out when asking for a type: the type is the schema.");
-        var schema = TypedSchema.Of<T>();
-        T data = default!;
-        var result = await SendAsync(prompt with { Schema = schema.Json }, json => data = schema.Read<T>(json), null, ct);
-        return new(result, data);
-    }
 
     /// <summary>
     /// What each connection has left, in route order, without sending a prompt. Free checks run when their reading
@@ -180,32 +102,10 @@ public sealed class HerrickAI
             c.Route.MonthlyBudget == null ? null : c.Route.BudgetMonth(Clock).End))];
     }
 
-    // With a stream, the answer's text is passed to it as it arrives.
-    async Task<Result> SendAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)
+    private protected override async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, Action<string>? stream,
+        CancellationToken ct)
     {
-        while (true)
-        {
-            try { return await SendOnceAsync(prompt, read, stream, ct); }
-            // Only when nothing was sent: a prompt that failed could fail again each time a connection reopens.
-            catch (UnavailableException e) when (WaitForAvailability && e.Attempts.All(a => a.Skipped) &&
-                e.RetryAt is { } retry)
-            {
-                await Task.Delay(Pause(retry, Now), Clock, ct);
-            }
-        }
-    }
-
-    /// <summary>
-    /// How long to wait before sending again: until a connection reopens, but at least a second, and at most an hour,
-    /// as Task.Delay can't wait 50 days and a connection can reopen sooner than it said.
-    /// </summary>
-    internal static TimeSpan Pause(DateTimeOffset retry, DateTimeOffset now) =>
-        TimeSpan.FromTicks(Math.Clamp((retry - now).Ticks, TimeSpan.TicksPerSecond, TimeSpan.TicksPerHour));
-
-    async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, Action<string>? stream, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        Validate(prompt);
+        read ??= prompt.Schema is { } schema ? Contract(schema) : null;
         var requestId = NewId();
         var attempts = new List<Attempt>();
         // What you have goes first. Anything that bills waits for a second pass, in the same order.
@@ -292,7 +192,7 @@ public sealed class HerrickAI
                 file?.Write(requestId, "start", new
                 {
                     route.Id, route.Model, route.Effort, PayAsYouGo = Bills(connection),
-                    Images = prompt.Parts.Count(part => part.ImagePath != null)
+                    Images = prompt.Images.Count()
                 });
                 try { OnAttemptStarting?.Invoke(route); } catch (Exception) { }
                 timer.Start();
@@ -428,16 +328,4 @@ public sealed class HerrickAI
     }
 
     static string NewId() => Guid.NewGuid().ToString("N");
-
-    internal static void Validate(Prompt prompt)
-    {
-        if (prompt.Parts.Any(p => p == null)) throw new ArgumentException("A prompt part is null.");
-        if (prompt.Parts.All(p => p.ImagePath == null && string.IsNullOrWhiteSpace(p.Value)))
-            throw new ArgumentException("Provide a prompt or image.");
-        foreach (var path in prompt.Parts.Select(p => p.ImagePath).OfType<string>())
-        {
-            if (!File.Exists(path)) throw new FileNotFoundException("Missing input image", path);
-            _ = Call.Mime(path);
-        }
-    }
 }

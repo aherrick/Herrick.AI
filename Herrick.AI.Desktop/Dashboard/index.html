@@ -296,17 +296,21 @@ function renderConnections(data, colors) {
   }));
 }
 
+// A bar of the share left, in percent, coloured by how much that is.
+function bar(share, label) {
+  const level = share <= 0 ? 'critical' : share <= 20 ? 'warning' : 'accent';
+  return el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
+    'aria-valuenow': Math.round(share), 'aria-label': label }, el('span', { style: `width:${share}%` }));
+}
+
 // A monthly budget: what is left of it, from what this app has spent since the budget month began.
 function budget(c) {
   const left = Math.max(0, c.monthlyBudget - c.spentThisMonth);
   const share = c.monthlyBudget > 0 ? 100 * left / c.monthlyBudget : 0;
-  const level = share <= 0 ? 'critical' : share <= 20 ? 'warning' : 'accent';
   const date = iso => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
   return el('div', { class: 'meters' },
     el('span', { class: 'name' }, 'Budget'),
-    el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
-      'aria-valuenow': Math.round(share), 'aria-label': `Monthly budget: ${usd(left)} of ${usd(c.monthlyBudget)} left` },
-      el('span', { style: `width:${share}%` })),
+    bar(share, `Monthly budget: ${usd(left)} of ${usd(c.monthlyBudget)} left`),
     el('span', { class: 'figure' }, `${usd(left)} left`),
     el('span', { class: 'reset muted' }, `${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent since `
       + `${date(c.budgetMonthStart)}, renews ${date(c.budgetResetsAt)}.`));
@@ -320,11 +324,7 @@ function meter(limit) {
     return [name, el('span'), el('span', { class: 'figure' }, `${count(limit.remaining)} ${unit} left`), reset];
   }
   const left = Math.max(0, Math.min(100, limit.remaining));
-  const level = left <= 0 ? 'critical' : left <= 20 ? 'warning' : 'accent';
-  return [name,
-    el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0,
-      'aria-valuemax': 100, 'aria-valuenow': left, 'aria-label': `${limit.name}: ${percent(left)} left` },
-      el('span', { style: `width:${left}%` })),
+  return [name, bar(left, `${limit.name}: ${percent(left)} left`),
     el('span', { class: 'figure' }, `${percent(left)} left`), reset];
 }
 
@@ -477,30 +477,32 @@ function renderAllowance(data, colors) {
   }
   const charts = names.map(name => {
     const byConnection = windows.get(name);
-    const series = ids.filter(id => byConnection.has(id))
-      .map(id => ({ name: id, color: colors.get(id).color, points: byConnection.get(id) }));
-    const plot = el('div', { class: 'plot' });
-    const figure = el('figure', { class: 'window' }, el('figcaption', {}, windowTitle(name)), plot,
-      el('details', {}, el('summary', {}, 'Show as a table'), el('div', { class: 'table-wrap' }, readings(series))));
-    return { title: windowTitle(name), series, plot, figure };
+    const series = ids.filter(id => byConnection.has(id)).map(id => {
+      const points = byConnection.get(id);
+      return { name: id, color: colors.get(id).color, points, left: new Map(points.map(p => [p.key, `${percent(p.v)} left`])) };
+    });
+    // Every time that any line has a reading.
+    const keys = [...new Set(series.flatMap(s => [...s.left.keys()]))].sort();
+    const title = windowTitle(name), plot = el('div', { class: 'plot' });
+    const figure = el('figure', { class: 'window' }, el('figcaption', {}, title), plot,
+      el('details', {}, el('summary', {}, 'Show as a table'), el('div', { class: 'table-wrap' }, readings(series, keys))));
+    return { title, series, keys, plot, figure };
   });
   // A chart takes the width of its place on the page, so the places come first.
   box.replaceChildren(...charts.map(chart => chart.figure));
   const from = new Date(data.since), to = new Date();
-  for (const chart of charts) lines(chart.plot, chart.series, from, to, chart.title);
+  for (const chart of charts) lines(chart, from, to);
 }
 
-function readings(series) {
-  const keys = [...new Set(series.flatMap(s => s.points.map(p => p.key)))].sort();
-  const lookup = new Map(series.map(s => [s.name, new Map(s.points.map(p => [p.key, p.v]))]));
+function readings(series, keys) {
   return table(['Time', ...series.map(s => s.name)],
     keys.map(key => [local(key).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }),
-      ...series.map(s => lookup.get(s.name).has(key) ? `${percent(lookup.get(s.name).get(key))} left` : '–')]));
+      ...series.map(s => s.left.get(key) ?? '–')]));
 }
 
-function lines(box, series, from, to, title) {
+function lines({ title, series, keys, plot }, from, to) {
   // Every chart keeps the same margins, so the charts stacked one above another share one time axis.
-  const width = Math.max(box.clientWidth, 320), top = 12, plotH = 140, axisH = 28, left = 44, right = 150;
+  const width = Math.max(plot.clientWidth, 320), top = 12, plotH = 140, axisH = 28, left = 44, right = 150;
   const plotW = width - left - right;
   const x = t => left + (t - from) / (to - from) * plotW;
   const y = v => top + plotH - Math.max(0, Math.min(100, v)) / 100 * plotH;
@@ -532,9 +534,7 @@ function lines(box, series, from, to, title) {
       svg('text', { x: x(last.t) + 10, y: nameAt.get(s), class: 'end-label', 'dominant-baseline': 'middle' }, root,
         `${s.name} ${percent(last.v)}`);
   }
-  const keys = [...new Set(series.flatMap(s => s.points.map(p => p.key)))].sort();
   const times = keys.map(local);
-  const lookup = new Map(series.map(s => [s.name, new Map(s.points.map(p => [p.key, p.v]))]));
   const overlay = svg('rect', { x: left, y: top, width: plotW, height: plotH, class: 'hit', tabindex: 0,
     'aria-label': `${title} readings. Use the left and right arrow keys to move between them.` }, root);
   let index = keys.length - 1;
@@ -545,7 +545,7 @@ function lines(box, series, from, to, title) {
     hair.setAttribute('visibility', 'visible');
     showTip(at ?? (() => { const r = root.getBoundingClientRect(); return { x: r.left + x(t), y: r.top + top }; })(),
       `${t.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })} · ${title}`,
-      series.map(s => [s.color, s.name, lookup.get(s.name).has(keys[index]) ? `${percent(lookup.get(s.name).get(keys[index]))} left` : '–']));
+      series.map(s => [s.color, s.name, s.left.get(keys[index]) ?? '–']));
   };
   const hide = () => { hair.setAttribute('visibility', 'hidden'); hideTip(); };
   overlay.addEventListener('pointermove', event => {
@@ -563,7 +563,7 @@ function lines(box, series, from, to, title) {
     event.preventDefault();
     show();
   });
-  box.replaceChildren(root);
+  plot.replaceChildren(root);
 }
 
 // ---- Per-connection table ----

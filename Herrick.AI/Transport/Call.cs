@@ -83,17 +83,6 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         public string Url => $"data:{Mime};base64,{Data}";
     }
 
-    /// <summary>Builds a provider's content list, in prompt order. Instructions are not part of it.</summary>
-    public async Task<List<object>> PartsAsync(Func<string, object> text, Func<Image, object> image, CancellationToken ct)
-    {
-        var parts = new List<object>();
-        foreach (var part in prompt.Parts)
-            parts.Add(part.ImagePath is { } path
-                ? image(new(Mime(path), Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))))
-                : text(part.Value!));
-        return parts;
-    }
-
     public static string Mime(string path) => Path.GetExtension(path).ToLowerInvariant() switch
     {
         ".jpeg" or ".jpg" => "image/jpeg",
@@ -106,8 +95,10 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
 
     /// <summary>Reads JSON from an API, sent with its headers. A failure is a miss, as it is for a post.</summary>
     public async Task<JsonNode> GetAsync(string url, CancellationToken ct, params (string Name, string Value)[] headers) =>
-        JsonNode.Parse(await RequestAsync(HttpMethod.Get, url, null, ct, headers))
-            ?? throw new JsonException("Empty response.");
+        Json(await RequestAsync(HttpMethod.Get, url, null, ct, headers));
+
+    /// <summary>An answer's JSON. A bare null counts as no answer.</summary>
+    public static JsonNode Json(string text) => JsonNode.Parse(text) ?? throw new JsonException("Empty response.");
 
     /// <summary>
     /// Sends a request with its headers, and reads the answer's text. It gets the time a connection has to answer, so
@@ -137,7 +128,7 @@ internal sealed class Call(HttpClient http, Settings settings, TimeProvider cloc
         try
         {
             var doc = stream == null
-                ? JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) ?? throw new JsonException("Empty response.")
+                ? Json(await response.Content.ReadAsStringAsync(ct))
                 : await ReadStreamAsync(response, stream, ct);
             return parse(doc) with { Limits = limits };
         }

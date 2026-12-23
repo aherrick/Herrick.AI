@@ -52,20 +52,17 @@ internal sealed class BatchCall(Call call, string root, (string Name, string Val
         }
     }
 
-    public async Task<JsonNode> GetAsync(string path, CancellationToken ct) =>
-        Json(await call.RequestAsync(HttpMethod.Get, root + path, null, ct, headers));
+    public Task<JsonNode> GetAsync(string path, CancellationToken ct) => call.GetAsync(root + path, ct, headers);
 
     public Task<JsonNode> PostAsync(string path, object body, CancellationToken ct) =>
         PostAsync(path, JsonContent.Create(body, options: Call.Wire), ct);
 
     public async Task<JsonNode> PostAsync(string path, HttpContent content, CancellationToken ct) =>
-        Json(await call.RequestAsync(HttpMethod.Post, root + path, content, ct, headers));
+        Call.Json(await call.RequestAsync(HttpMethod.Post, root + path, content, ct, headers));
 
     /// <summary>A file of JSON lines, such as a batch's results.</summary>
     public async Task<IEnumerable<JsonNode>> LinesAsync(string path, CancellationToken ct) =>
         Call.JsonLines(await call.RequestAsync(HttpMethod.Get, root + path, null, ct, headers));
-
-    static JsonNode Json(string text) => JsonNode.Parse(text) ?? throw new JsonException("Empty response.");
 
     /// <summary>The ID a new batch or file was given, in the property its API names it with.</summary>
     public static string Id(JsonNode created, string property) =>

@@ -13,7 +13,7 @@ internal abstract class ResponsesApi(Route route, string url) : ApiProvider(rout
 
     public override async Task<object> BodyAsync(Call call, CancellationToken ct)
     {
-        var content = await call.PartsAsync(
+        var content = await call.Prompt.PartsAsync(
             text => new { type = "input_text", text },
             image => new { type = "input_image", image_url = image.Url }, ct);
         return new
@@ -167,8 +167,10 @@ internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
             await File.WriteAllTextAsync(path, schema, ct);
             args.AddRange(["--output-schema", path]);
         }
-        foreach (var file in call.Prompt.Parts.Select(part => part.ImagePath).OfType<string>())
+        foreach (var file in call.Prompt.Images)
+        {
             args.AddRange(["--image", Path.GetFullPath(file)]);
+        }
         args.Add("-");
         // codex exec has no system prompt, so instructions come first, and its schema is in its own file.
         var (output, _) = await call.RunAsync(Exe, args, call.TextPrompt(withSchema: false), ct, home);

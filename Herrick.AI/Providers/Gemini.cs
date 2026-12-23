@@ -39,7 +39,7 @@ internal sealed class GeminiApi(Route route) : ApiProvider(route), IBatchApi
 
     public override async Task<object> BodyAsync(Call call, CancellationToken ct)
     {
-        var parts = await call.PartsAsync(
+        var parts = await call.Prompt.PartsAsync(
             text => new { text },
             image => new { inlineData = new { mimeType = image.Mime, data = image.Data } }, ct);
         return new

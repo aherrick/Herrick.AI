@@ -45,12 +45,11 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
         if (call.Prompt.Schema != null) question += "Put the JSON in a ```json code block.";
         // Each image is attached as a file, numbered as the text's note for it is. The extension stops waiting a little
         // before this call does, so it can say why.
-        var images = await Task.WhenAll(call.Prompt.Parts.Select(part => part.ImagePath).OfType<string>()
-            .Select(async (path, i) => new
-            {
-                name = $"{i + 1}-{Path.GetFileName(path)}", type = Call.Mime(path),
-                data = Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))
-            }));
+        var images = await Task.WhenAll(call.Prompt.Images.Select(async (path, i) => new
+        {
+            name = $"{i + 1}-{Path.GetFileName(path)}", type = Call.Mime(path),
+            data = Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))
+        }));
         try
         {
             var connected = await ConnectedAsync(call, ct);

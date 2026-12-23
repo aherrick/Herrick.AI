@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Herrick.AI.Desktop.Data;
 using Microsoft.AspNetCore.Http;
 
@@ -55,16 +56,19 @@ sealed class Gateway : IDisposable
     /// The client for the ai.json a request carries, as one line of JSON in its X-Herrick-Settings header, or the
     /// Desktop's own when it carries none.
     /// </summary>
-    /// <exception cref="System.Text.Json.JsonException">The app's ai.json isn't valid settings. The message says why.</exception>
-    /// <exception cref="ArgumentException">The app's ai.json can't be used, such as an AI with neither cli nor api. The
-    /// message says why.</exception>
+    /// <exception cref="ArgumentException">The app's ai.json can't be used. The message says why.</exception>
     public HerrickAI For(HttpRequest request)
     {
         if (request.Headers["X-Herrick-Settings"].ToString() is not { Length: > 0 } json) return Client;
         // An app sends the same settings every time, so each version is read once. One that keeps changing them can't
         // fill the memory with clients.
         if (apps.Count > 100) apps.Clear();
-        return apps.GetOrAdd(json, settings => Client.With(Settings.Parse(settings)));
+        try { return apps.GetOrAdd(json, settings => Client.With(Settings.Parse(settings))); }
+        // It isn't valid settings, or it is and they can't be used, such as an AI with neither cli nor api.
+        catch (Exception e) when (e is JsonException or ArgumentException)
+        {
+            throw new ArgumentException("The app's ai.json: " + e.Message, e);
+        }
     }
 
     void WaitForQuiet() => quiet.Change(500, Timeout.Infinite);

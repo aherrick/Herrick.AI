@@ -33,7 +33,7 @@ internal sealed class ClaudeApi(Route route) : ApiProvider(route), IBatchApi
     // The request, and its turns, which a correction adds to: Claude's answer, then what's wrong with it.
     async Task<(object Body, List<object> Turns)> RequestAsync(Call call, CancellationToken ct)
     {
-        var content = await call.PartsAsync(
+        var content = await call.Prompt.PartsAsync(
             text => new { type = "text", text },
             image => new { type = "image", source = new { type = "base64", media_type = image.Mime, data = image.Data } }, ct);
         var limit = await MaxTokensAsync(call, ct);

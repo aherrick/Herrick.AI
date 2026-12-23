@@ -19,18 +19,21 @@ internal static class JsonRepair
             // Parse before looking for wrappers. A valid JSON string may contain fences.
             if (TryRead(text, out var decoded))
             {
-                if (!keepString && decoded != null && LooksWrapped(decoded.Trim()))
+                if (!keepString && decoded?.Trim() is { } inner && LooksWrapped(inner))
                 {
-                    var inner = decoded.Trim();
                     try
                     {
                         var nested = Read(inner, keepString: true);
-                        return new(nested.Text, string.Join(", ", repairs.Append("decoded string")
-                            .Concat(nested.Repair == null ? [] : new[] { nested.Repair })));
+                        repairs.Add("decoded string");
+                        if (nested.Repair != null)
+                        {
+                            repairs.Add(nested.Repair);
+                        }
+                        return new(nested.Text, string.Join(", ", repairs));
                     }
                     catch (JsonException) { /* Keep a legitimate string that only resembles JSON. */ }
                 }
-                return new(repairs.Count == 0 ? raw : text, repairs.Count == 0 ? null : string.Join(", ", repairs));
+                return repairs.Count == 0 ? new(raw, null) : new(text, string.Join(", ", repairs));
             }
             if (text.Length > 4_000_000) break;
             var unwrapped = Unwrap(text);
@@ -61,12 +64,12 @@ internal static class JsonRepair
     }
 
     static bool LooksWrapped(string s) => s.StartsWith('{') || s.StartsWith('[') ||
-        s.StartsWith("```") || s.StartsWith("\'\'\'") || s.StartsWith("~~~");
+        s.StartsWith("```") || s.StartsWith("'''") || s.StartsWith("~~~");
 
     static string Unwrap(string text)
     {
         if (text[0] is '{' or '[') return text;
-        foreach (var fence in new[] { "```", "\'\'\'", "~~~", "`", "'" })
+        foreach (var fence in new[] { "```", "'''", "~~~", "`", "'" })
         {
             int start = text.IndexOf(fence, StringComparison.Ordinal);
             if (start < 0 || (fence.Length == 1 && start != 0)) continue;
