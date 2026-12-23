@@ -28,11 +28,9 @@
   body { margin: 0; background: var(--page); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   main { max-width: 1120px; margin: 0 auto; padding: 24px; transition: opacity .2s; }
   main.loading { opacity: .6; }
-  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
   h1 { font-size: 20px; margin: 0; }
   h2 { font-size: 16px; margin: 32px 0 12px; }
   h3 { font-size: 14px; margin: 0; }
-  code { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
   .muted { color: var(--ink-2); }
   .small { font-size: 12px; }
   .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
@@ -100,10 +98,7 @@
 </head>
 <body>
 <main id="app">
-  <header>
-    <h1>Herrick.AI</h1>
-    <span class="muted">OpenAI-compatible API: <code id="endpoint"></code>, model <code>herrick-ai</code>, any API key</span>
-  </header>
+  <h1>Herrick.AI</h1>
   <div class="filters">
     <div class="range" role="group" aria-label="Period">
       <button type="button" data-days="1">24 hours</button>
@@ -116,7 +111,7 @@
   <p class="banner" id="error" role="alert" hidden></p>
 
   <h2>Connections</h2>
-  <p class="muted small lead">From the Desktop's own <code>ai.json</code>, which answers any app that sends no settings. An app that sends its own <code>ai.json</code> uses its own connections instead.</p>
+  <p class="muted small lead">From each app's own settings, which it sends with every prompt.</p>
   <div class="cards" id="connections"></div>
 
   <h2 id="usage-title">Usage</h2>
@@ -124,7 +119,6 @@
 
   <section class="card chart-card" aria-labelledby="apps-title">
     <h3 id="apps-title">By app</h3>
-    <p class="muted small">Each app names itself with an <code>X-Herrick-App</code> header. Requests without one are listed as unnamed.</p>
     <div class="table-wrap" id="apps"></div>
   </section>
 
@@ -275,7 +269,7 @@ function timeTicks(from, to, width) {
 function renderConnections(data, colors) {
   const box = $('connections');
   if (!data.connections.length) {
-    box.replaceChildren(el('p', { class: 'muted' }, data.checkedAt ? 'No connections are configured.' : 'Checking allowances…'));
+    box.replaceChildren(el('p', { class: 'muted' }, data.checkedAt ? 'No app has sent a prompt since the Desktop started.' : 'Checking allowances…'));
     return;
   }
   box.replaceChildren(...data.connections.map(c => {
@@ -388,8 +382,7 @@ function renderAnswers(data, colors) {
   const series = [...new Map([...colors.values()].map(c => [c.series, c.color]))].filter(([name]) => used.has(name));
   if (!series.length) {
     legend($('answers-legend'), [], 'rect');
-    box.replaceChildren(el('p', { class: 'empty muted' },
-      `No answers in this period. Send prompts to ${location.origin}/v1 to see them here.`));
+    box.replaceChildren(el('p', { class: 'empty muted' }, 'No answers in this period.'));
     $('answers-table').replaceChildren();
     return;
   }
@@ -618,7 +611,6 @@ async function load() {
   }
 }
 
-$('endpoint').textContent = `${location.origin}/v1`;
 for (const button of document.querySelectorAll('[data-days]'))
   button.addEventListener('click', () => {
     state.days = Number(button.dataset.days);

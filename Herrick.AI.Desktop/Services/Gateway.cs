@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using Herrick.AI.Desktop.Data;
 using Microsoft.AspNetCore.Http;
@@ -6,112 +5,68 @@ using Microsoft.AspNetCore.Http;
 namespace Herrick.AI.Desktop.Services;
 
 /// <summary>
-/// The HerrickAI clients: one from the Desktop's ai.json, for apps that send no settings, and one for each app's own
-/// ai.json, made from it, so every client shares what it learns about a connection set up the same way. Every attempt
-/// is saved to the database with the app that asked, and a monthly budget counts what the database recorded for its
-/// connection, whichever app spent it. The Desktop's ai.json applies as soon as it is saved.
+/// A HerrickAI client for each app, made from the settings that come with its requests. The clients share what they
+/// learn about a connection set up the same way. Every attempt is saved to the database with the app that asked, and a
+/// monthly budget counts what the database recorded for its connection, whichever app spent it.
 /// </summary>
-sealed class Gateway : IDisposable
+sealed class Gateway(UsageDb db)
 {
-    /// <summary>The app whose request is being answered, from its X-Herrick-App header.</summary>
-    public static readonly AsyncLocal<string?> App = new();
+    readonly Lock gate = new();
+    // Each app's settings, as it last sent them, and the client made from them.
+    readonly Dictionary<string, (string Json, HerrickAI Client)> apps = [];
 
-    readonly ConcurrentDictionary<string, HerrickAI> apps = new();
-    readonly FileSystemWatcher watcher;
-    readonly System.Threading.Timer quiet;
-    readonly Lock applying = new();
-    // ai.json as last read, whether it applied or not, and how many reads in a row failed.
-    string read;
-    int failedReads;
-
-    public Gateway(string settingsPath, UsageDb db)
-    {
-        SettingsPath = settingsPath;
-        read = File.ReadAllText(settingsPath);
-        Client = new HerrickAI(Settings.Parse(read))
-        {
-            OnAttempt = attempt => db.SaveAttempt(attempt, App.Value),
-            SpentThisMonth = db.SpentThisMonth
-        };
-        // An editor saves in a few steps, so the file is read once it has been quiet for half a second.
-        quiet = new System.Threading.Timer(_ => Apply());
-        watcher = new FileSystemWatcher(Path.GetDirectoryName(settingsPath)!, Path.GetFileName(settingsPath))
-        {
-            NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName
-        };
-        watcher.Changed += (_, _) => WaitForQuiet();
-        watcher.Created += (_, _) => WaitForQuiet();
-        watcher.Renamed += (_, _) => WaitForQuiet();
-        watcher.EnableRaisingEvents = true;
-    }
-
-    public string SettingsPath { get; }
-    /// <summary>The client for the Desktop's own ai.json.</summary>
-    public HerrickAI Client { get; private set; }
-
-    /// <summary>Raised after ai.json is saved and read: with null when it applied, or with why it didn't.</summary>
-    public event Action<Exception?>? SettingsSaved;
+    /// <summary>Raised when an app is new, or its settings have changed.</summary>
+    public event Action? AppChanged;
 
     /// <summary>
-    /// The client for the ai.json a request carries, as one line of JSON in its X-Herrick-Settings header, or the
-    /// Desktop's own when it carries none.
+    /// The client for the app that sent a request. Its name is in the X-Herrick-App header, and its settings, an ai.json
+    /// on one line, in X-Herrick-Settings.
     /// </summary>
-    /// <exception cref="ArgumentException">The app's ai.json can't be used. The message says why.</exception>
+    /// <exception cref="ArgumentException">The app's settings are missing or can't be used. The message says why.</exception>
     public HerrickAI For(HttpRequest request)
     {
-        if (request.Headers["X-Herrick-Settings"].ToString() is not { Length: > 0 } json) return Client;
-        // An app sends the same settings every time, so each version is read once. One that keeps changing them can't
-        // fill the memory with clients.
-        if (apps.Count > 100) apps.Clear();
-        try { return apps.GetOrAdd(json, settings => Client.With(Settings.Parse(settings))); }
-        // It isn't valid settings, or it is and they can't be used, such as an AI with neither cli nor api.
-        catch (Exception e) when (e is JsonException or ArgumentException)
+        var app = request.Headers["X-Herrick-App"].ToString();
+        var json = request.Headers["X-Herrick-Settings"].ToString();
+        if (json.Length == 0)
         {
-            throw new ArgumentException("The app's ai.json: " + e.Message, e);
+            throw new ArgumentException("The app sent no settings. Put an ai.json beside it: the Desktop has none of its own.");
         }
-    }
-
-    void WaitForQuiet() => quiet.Change(500, Timeout.Infinite);
-
-    // Applies the saved ai.json, keeping what was learned about the connections still set up the same way. A file with
-    // a mistake changes nothing: the last good settings stay. Nothing here may throw, as no one would catch it.
-    void Apply()
-    {
-        lock (applying)
+        HerrickAI client;
+        lock (gate)
         {
-            string text;
-            try { text = File.ReadAllText(SettingsPath); }
-            catch (Exception e)
+            if (apps.TryGetValue(app, out var known) && known.Json == json)
             {
-                // The editor may still be writing or replacing it, so it tries again for a few seconds.
-                if (++failedReads < 10) WaitForQuiet();
-                else Saved(e);
-                return;
+                return known.Client;
             }
-            failedReads = 0;
-            if (text == read) return;
-            read = text;
-            try { Client = Client.With(Settings.Parse(text)); }
-            catch (Exception e)
+            try
             {
-                Saved(e);
-                return;
+                var settings = Settings.Parse(json);
+                client = apps.Values.FirstOrDefault().Client?.With(settings)
+                    ?? new HerrickAI(settings) { SpentThisMonth = db.SpentThisMonth };
             }
-            Saved(null);
+            // It isn't valid settings, or it is and they can't be used, such as an AI with neither cli nor api.
+            catch (Exception e) when (e is JsonException or ArgumentException)
+            {
+                throw new ArgumentException("The app's settings: " + e.Message, e);
+            }
+            client.OnAttempt = attempt => db.SaveAttempt(attempt, app);
+            apps[app] = (json, client);
         }
+        AppChanged?.Invoke();
+        return client;
     }
 
-    void Saved(Exception? error)
+    /// <summary>
+    /// What the apps' connections have left. One that several apps use is listed once, with its newest reading.
+    /// </summary>
+    public async Task<IReadOnlyList<Availability>> GetAvailabilityAsync(bool refresh, CancellationToken ct)
     {
-        failedReads = 0;
-        // A listener that fails, such as the tray while the app closes, mustn't take the app down.
-        try { SettingsSaved?.Invoke(error); }
-        catch (Exception) { }
-    }
-
-    public void Dispose()
-    {
-        watcher.Dispose();
-        quiet.Dispose();
+        HerrickAI[] clients;
+        lock (gate)
+        {
+            clients = [.. apps.Values.Select(app => app.Client)];
+        }
+        var readings = await Task.WhenAll(clients.Select(client => client.GetAvailabilityAsync(refresh, ct)));
+        return [.. readings.SelectMany(each => each).GroupBy(c => c.Route.Id).Select(same => same.MaxBy(c => c.CheckedAt)!)];
     }
 }

@@ -36,7 +36,7 @@ public sealed class HerrickAI : HerrickClient
     readonly HttpClient http;
     readonly TextLog? file;
 
-    /// <summary>Uses ai.json from the working directory, beside the app, or Herrick.AI.Desktop's folder.</summary>
+    /// <summary>Uses ai.json from the working directory, or else from beside the app.</summary>
     public HerrickAI() : this(Settings.Load()) { }
 
     /// <summary>Uses these settings. Pass an <see cref="HttpClient"/> only to route API calls through your own.</summary>
@@ -55,8 +55,8 @@ public sealed class HerrickAI : HerrickClient
 
     /// <summary>
     /// A client for other settings, with this one's callbacks, that shares what this one learns about each connection
-    /// set up the same way in both, such as an allowance used up until its reset. Herrick.AI.Desktop answers an app
-    /// that sends its own settings with one of these.
+    /// set up the same way in both, such as an allowance used up until its reset. Herrick.AI.Desktop answers each app
+    /// with one of these.
     /// </summary>
     public HerrickAI With(Settings settings) => new(settings, http, pool)
     {

@@ -88,6 +88,16 @@ An account goes by its folder: this one is `claude-cli-work` on the dashboard an
 
 Claude Code answers until a quarter of its plan is left, then Azure answers, up to $150 a month. The [sample ai.json](https://github.com/aherrick/Herrick.AI/blob/main/ai.json) shows every setting. A setting on a `cli` or `api` replaces its provider's or the top's.
 
+The same settings in C#, instead of an `ai.json`:
+
+```csharp
+var ai = new HerrickAI(new Settings
+{
+    Claude = new("claude-opus-5-5", Cli: [new(ReservePercent: 25)]),
+    AzureFoundry = new("gpt-6.1-sol", Api: [new("${MY_FOUNDRY_KEY}", "${MY_FOUNDRY_URL}", MonthlyBudget: 150)]),
+});
+```
+
 | Setting | Where | Default | What it does |
 | --- | --- | --- | --- |
 | `model` | Provider, `cli`, `api` | Required | The model to use. |
@@ -161,15 +171,15 @@ Each prompt then goes to the batch service on its own, and `QueryAsync` waits fo
 
 ## Desktop app
 
-Herrick.AI.Desktop is a Windows tray app that tracks usage on a dashboard at `http://localhost:7341` and shares your connections with other apps. Get the installer from the [latest release](https://github.com/aherrick/Herrick.AI/releases/latest). Windows may warn that it isn't signed: choose **More info**, then **Run anyway**.
+Herrick.AI.Desktop is a Windows tray app that sends your apps' prompts and shows what each one used, on a dashboard at `http://localhost:7341`. Get the installer from the [latest release](https://github.com/aherrick/Herrick.AI/releases/latest). Windows may warn that it isn't signed: choose **More info**, then **Run anyway**.
 
-Any app without its own `ai.json` uses the Desktop's. To send prompts through the Desktop, so it can track them:
+To send an app's prompts through it, use `HerrickDesktop` instead of `HerrickAI`:
 
 ```csharp
 var ai = new HerrickDesktop("my-app");
 ```
 
-Other tools can use its OpenAI-compatible endpoint at `http://localhost:7341/v1`, with model `herrick-ai` and any key.
+The Desktop has no settings of its own: your app's `ai.json` goes with every prompt. For settings in C#, use `new HerrickDesktop("my-app", settings)`.
 
 ## Build and release
 

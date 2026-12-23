@@ -33,15 +33,15 @@ static class Program
         try { app.Start(); }
         catch (Exception e) { return Fail(e); }
         if (options.Tray)
-            Application.Run(new Tray(options, app.Services.GetRequiredService<Gateway>(),
-                app.Services.GetRequiredService<Poller>(), app.Services.GetRequiredService<Updates>()));
+            Application.Run(new Tray(options, app.Services.GetRequiredService<Poller>(),
+                app.Services.GetRequiredService<Updates>()));
         else
             app.WaitForShutdown();
         app.StopAsync().GetAwaiter().GetResult();
         return 0;
     }
 
-    // Startup has no window to report to, so a bad ai.json or a taken port is shown in a message box.
+    // Startup has no window to report to, so what went wrong, such as a taken port, is shown in a message box.
     static int Fail(Exception e)
     {
         MessageBox.Show($"Herrick.AI could not start.\n\n{e.Message}", "Herrick.AI", MessageBoxButtons.OK,

@@ -6,31 +6,22 @@ using Microsoft.Win32;
 namespace Herrick.AI.Desktop;
 
 /// <summary>
-/// The tray icon. Click it for the dashboard; right-click for the version, to edit settings, start with Windows, update
-/// or exit.
+/// The tray icon. Click it for the dashboard; right-click for the version, to start with Windows, update or exit.
 /// </summary>
 sealed class Tray : ApplicationContext
 {
     readonly NotifyIcon icon;
 
-    public Tray(DesktopOptions options, Gateway gateway, Poller poller, Updates updates)
+    public Tray(DesktopOptions options, Poller poller, Updates updates)
     {
         var menu = new ContextMenuStrip();
         // Creating the first control installs the UI thread's context. News from the services is posted to it.
         var ui = SynchronizationContext.Current!;
-        icon = new NotifyIcon { Icon = AppIcon(), Text = "Herrick.AI", ContextMenuStrip = menu, Visible = true };
         // The version running, which opens the project on GitHub. A copy run from a build has none.
         var name = updates.Version is { } running ? $"Herrick.AI v{running}" : "Herrick.AI (build)";
         menu.Items.Add(name, null, (_, _) => Shell.Open(Updates.Repository));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open dashboard", null, (_, _) => Shell.Open(options.Url));
-        // ai.json applies as soon as it's saved. The balloon says so, or what's wrong: then the last good settings stay.
-        menu.Items.Add("Edit settings", null, (_, _) => Shell.Open(gateway.SettingsPath));
-        gateway.SettingsSaved += error => ui.Post(_ =>
-        {
-            if (error == null) icon.ShowBalloonTip(3000, "Herrick.AI", "Settings applied.", ToolTipIcon.Info);
-            else icon.ShowBalloonTip(5000, "Herrick.AI", "ai.json was not applied: " + error.Message, ToolTipIcon.Error);
-        }, null);
         menu.Items.Add("Open data folder", null, (_, _) => Shell.Open(options.Folder));
         menu.Items.Add(new ToolStripSeparator());
         var startup = new ToolStripMenuItem("Start with Windows") { Checked = StartWithWindows.IsOn };
@@ -41,6 +32,10 @@ sealed class Tray : ApplicationContext
         update.Click += async (_, _) => await UpdateAsync(update, updates, ui);
         menu.Items.Add(update);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        icon = new NotifyIcon
+        {
+            Icon = AppIcon(), Text = Summary(name, poller.Error, poller.Latest), ContextMenuStrip = menu, Visible = true
+        };
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Shell.Open(options.Url); };
         poller.Checked += () => ui.Post(_ => icon.Text = Summary(name, poller.Error, poller.Latest), null);
     }
@@ -111,20 +106,18 @@ sealed class Tray : ApplicationContext
         }
     }
 
-    // The icon's tip: the version, then which connections in the Desktop's own ai.json, the default config that apps
-    // sending no settings use, can answer now, and why the others can't. Windows shows at most 127 characters, so a long
-    // list is shortened.
+    // The icon's tip: the version, then which of the apps' connections can answer now, and why the others can't. Windows
+    // shows at most 127 characters, so a long list is shortened.
     static string Summary(string name, string? error, IReadOnlyList<Availability> latest)
     {
-        var title = name + " · default config";
-        if (error != null) return title + "\nThe allowance check failed";
-        if (latest.Count == 0) return title + "\nNothing is set up in ai.json";
+        if (error != null) return name + "\nThe allowance check failed";
+        if (latest.Count == 0) return name + "\nNo app has connected yet";
         var ready = latest.Where(a => a.IsAvailable).Select(a => a.Route.Id).ToList();
         var notReady = latest.Where(a => !a.IsAvailable).ToList();
-        string Tip(bool reasons) => $"{title}\nReady: {(ready.Count > 0 ? string.Join(", ", ready) : "none")}" +
+        string Tip(bool reasons) => $"{name}\nReady: {(ready.Count > 0 ? string.Join(", ", ready) : "none")}" +
             (notReady.Count == 0 ? "" : "\nNot ready: " +
                 string.Join(", ", notReady.Select(a => reasons ? $"{a.Route.Id} ({a.Status})" : a.Route.Id)));
-        return new[] { Tip(reasons: true), Tip(reasons: false), $"{title}\n{ready.Count} of {latest.Count} ready" }
+        return new[] { Tip(reasons: true), Tip(reasons: false), $"{name}\n{ready.Count} of {latest.Count} ready" }
             .First(tip => tip.Length <= 127);
     }
 

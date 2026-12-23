@@ -6,8 +6,8 @@ using Microsoft.AspNetCore.Http;
 namespace Herrick.AI.Desktop.Api;
 
 /// <summary>
-/// The dashboard page and the data it shows, a button's worth of "check allowances now", and for apps, every
-/// connection with what it has left and its budget.
+/// The dashboard page and the data it shows, a button's worth of "check allowances now", and for an app, each of its
+/// connections with what it has left and its budget.
 /// </summary>
 static class DashboardEndpoints
 {
@@ -25,11 +25,11 @@ static class DashboardEndpoints
             Dashboard(db, poller, updates, days ?? 7));
         app.MapPost("/api/check", async (Poller poller, CancellationToken ct) =>
         {
-            await poller.CheckAsync(ct);
+            await poller.CheckAsync(refresh: true, ct);
             return Results.NoContent();
         });
-        // Fresh readings for apps, in the order tried, of the app's own connections when it sends its ai.json. Free
-        // checks over a minute old run first, or all of them with refresh.
+        // Fresh readings of the app's connections, in the order tried. Free checks over a minute old run first, or all of
+        // them with refresh.
         app.MapGet("/api/connections", async (HttpContext context, Gateway gateway, UsageDb db, bool? refresh,
             CancellationToken ct) =>
         {

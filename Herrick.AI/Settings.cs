@@ -21,30 +21,19 @@ public sealed partial class Settings
         RespectRequiredConstructorParameters = true,
         RespectNullableAnnotations = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true
+        AllowTrailingCommas = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
     internal static readonly JsonDocumentOptions Document = new()
     {
         CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true
     };
 
-    // Herrick.AI.Desktop keeps its settings here, so an app without its own uses the computer's.
-    static readonly string Shared = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Herrick.AI", "ai.json");
-
     readonly List<(string Name, Func<Settings, Route[]> Routes)> providers = [];
     string[]? keyVariables;
 
-    /// <summary>
-    /// Reads ai.json from the working directory, or beside the app, or else the one Herrick.AI.Desktop keeps in
-    /// Herrick.AI in the local app data folder, which every app on the computer can share.
-    /// </summary>
-    public static Settings Load(string? path = null)
-    {
-        path ??= AppFile() ?? (File.Exists(Shared) ? Shared : null) ?? throw new FileNotFoundException(
-            $"No ai.json in the working directory, beside the app, or in {Path.GetDirectoryName(Shared)}.", "ai.json");
-        return Parse(File.ReadAllText(path));
-    }
+    /// <summary>Reads ai.json from the working directory, or else from beside the app.</summary>
+    public static Settings Load(string? path = null) => Parse(File.ReadAllText(path ?? AppFile()));
 
     /// <summary>Reads settings written as in ai.json, comments and all.</summary>
     public static Settings Parse(string json)
@@ -64,19 +53,26 @@ public sealed partial class Settings
         return root.Deserialize<Settings>(Json) ?? throw new JsonException("Missing settings.");
     }
 
+    /// <summary>These settings as an ai.json on one line, for an app that sends them to Herrick.AI.Desktop.</summary>
+    internal string ToJson()
+    {
+        var root = JsonSerializer.SerializeToNode(this, Json)!.AsObject();
+        // Providers are tried in the order they were set, so they're written in it.
+        foreach (var (name, _) in providers)
+        {
+            var provider = root[name];
+            root.Remove(name);
+            root.Add(name, provider);
+        }
+        return root.ToJsonString();
+    }
+
     // maxOutputTokens capped every answer. Each AI now answers at its own length.
     static readonly string[] Retired = ["maxOutputTokens"];
 
-    /// <summary>
-    /// The app's own ai.json, in the working directory or else beside the app, or null when it has none. The one
-    /// Herrick.AI.Desktop keeps doesn't count.
-    /// </summary>
-    internal static string? AppFile()
-    {
-        var shared = Path.GetFullPath(Shared);
-        return new[] { "ai.json", Path.Combine(AppContext.BaseDirectory, "ai.json") }.Select(Path.GetFullPath)
-            .FirstOrDefault(path => File.Exists(path) && !string.Equals(path, shared, StringComparison.OrdinalIgnoreCase));
-    }
+    /// <summary>Where the app's ai.json is: in the working directory, or else beside the app.</summary>
+    internal static string AppFile() =>
+        Path.GetFullPath(File.Exists("ai.json") ? "ai.json" : Path.Combine(AppContext.BaseDirectory, "ai.json"));
 
     /// <summary>Write a diagnostic log: connections tried, statuses, tokens and allowances, never prompts or answers.</summary>
     public bool LogToFile { get; init; }

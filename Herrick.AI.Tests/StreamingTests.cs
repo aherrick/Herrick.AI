@@ -210,12 +210,11 @@ public class StreamingTests : OfflineTest
     // The Desktop's stream: the answer in chunks, then a last chunk with the connection and every attempt.
     static HttpResponseMessage DesktopEvents(params object[] chunks) => new(HttpStatusCode.OK)
     {
-        Content = new StringContent(string.Concat(chunks.Select(c => $"data: {JsonSerializer.Serialize(c, JsonSerializerOptions.Web)}\n\n"))
-            + "data: [DONE]\n\n", Encoding.UTF8, "text/event-stream")
+        Content = new StringContent(string.Concat(chunks.Select(c => $"data: {JsonSerializer.Serialize(c, JsonSerializerOptions.Web)}\n\n")),
+            Encoding.UTF8, "text/event-stream")
     };
 
-    static object Piece(string content) => new { @object = "chat.completion.chunk", model = "herrick-ai",
-        choices = new[] { new { index = 0, delta = new { content }, finish_reason = (string?)null } } };
+    static object Piece(string content) => new { choices = new[] { new { delta = new { content } } } };
 
     [Fact]
     public async Task TheDesktopStreamsTheAnswerAndThenItsAttempts()
@@ -226,9 +225,8 @@ public class StreamingTests : OfflineTest
         using var http = new HttpClient(new Stub((_, body) =>
         {
             sent = JsonNode.Parse(body);
-            return DesktopEvents(Piece("hel"), Piece("lo"), new { @object = "chat.completion.chunk", model = "herrick-ai",
-                choices = new[] { new { index = 0, delta = new { }, finish_reason = "stop" } },
-                herrick = new { connection = "claude-cli", model = "claude-opus-5-5", attempts = new[] { attempt } } });
+            return DesktopEvents(Piece("hel"), Piece("lo"),
+                new { herrick = new { model = "claude-opus-5-5", attempts = new[] { attempt } } });
         }));
         var (pieces, result) = await ReadAsync(new HerrickDesktop("my-app", http: http).StreamAsync("Say hello."));
         Assert.True((bool?)sent!["stream"] == true && pieces is ["hel", "lo"] && result.Text == "hello" &&
@@ -237,7 +235,7 @@ public class StreamingTests : OfflineTest
 
         using var broken = new HttpClient(new Stub((_, _) => DesktopEvents(Piece("hel"), new
         {
-            error = new { message = "The answer stopped partway: claude-cli (timeout)", type = "failed" },
+            error = new { message = "The answer stopped partway: claude-cli (timeout)" },
             herrick = new { attempts = new[] { new Attempt("r2", "claude-cli", "timeout", Provider: "claude", Mode: "cli") } }
         })));
         var failed = await Assert.ThrowsAsync<UnavailableException>(() =>

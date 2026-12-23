@@ -24,9 +24,8 @@ public class DesktopClientTests : OfflineTest
 
     static HttpResponseMessage Answer(string content, params Attempt[] attempts) => Json(HttpStatusCode.OK, new
     {
-        id = "chatcmpl-r1", @object = "chat.completion", created = 0, model = "claude-reported",
-        choices = new[] { new { index = 0, message = new { role = "assistant", content }, finish_reason = "stop" } },
-        herrick = new { connection = "claude-cli", model = "claude-opus-5-5", attempts }
+        model = "claude-reported", choices = new[] { new { message = new { content } } },
+        herrick = new { model = "claude-opus-5-5", attempts }
     });
 
     [Fact]
@@ -62,16 +61,15 @@ public class DesktopClientTests : OfflineTest
     {
         var status = HttpStatusCode.ServiceUnavailable;
         using var http = new HttpClient(new Stub((_, _) => status == HttpStatusCode.BadRequest
-            ? Json(status, new { error = new { message = "Send at least one message.", type = "invalid_request_error" } })
-            : Json(status, new { error = new { message = "No connection can answer now", type = "unavailable" },
-                herrick = new { attempts = Attempts[..1] } })));
+            ? Json(status, new { error = new { message = "The app sent no settings." } })
+            : Json(status, new { error = new { message = "openai-cli (allowance exhausted)" }, herrick = new { attempts = Attempts[..1] } })));
         var ai = new HerrickDesktop("my-app", http: http);
         var unavailable = await Assert.ThrowsAsync<UnavailableException>(() => ai.QueryAsync("hello"));
         status = HttpStatusCode.BadRequest;
         var refused = await Assert.ThrowsAsync<ArgumentException>(() => ai.QueryAsync("hello"));
         var unread = await Assert.ThrowsAsync<ArgumentException>(() => ai.GetAvailabilityAsync());
         Assert.True(unavailable.Attempts is [{ Id: "openai-cli", Skipped: true }] && unavailable.RetryAt == Reset &&
-            refused.Message == "Send at least one message." && unread.Message == refused.Message,
+            refused.Message == "The app sent no settings." && unread.Message == refused.Message,
             "No answer throws UnavailableException with the attempts, and a refused request ArgumentException");
 
         using var down = new HttpClient(new Stub((_, _) => throw new HttpRequestException("Connection refused")));
@@ -108,13 +106,8 @@ public class DesktopClientTests : OfflineTest
     [Fact]
     public async Task AnAnswerSaysWhichAccountGaveIt()
     {
-        using var http = new HttpClient(new Stub((_, _) => Json(HttpStatusCode.OK, new
-        {
-            id = "chatcmpl-r1", @object = "chat.completion", created = 0, model = "m",
-            choices = new[] { new { index = 0, message = new { role = "assistant", content = "hello" }, finish_reason = "stop" } },
-            herrick = new { connection = "claude-cli-work", model = "m",
-                attempts = new[] { new Attempt("r1", "claude-cli-work", "ok", Provider: "claude", Mode: "cli", Model: "m") } }
-        })));
+        using var http = new HttpClient(new Stub((_, _) =>
+            Answer("hello", new Attempt("r1", "claude-cli-work", "ok", Provider: "claude", Mode: "cli", Model: "m"))));
         var answer = await new HerrickDesktop("my-app", http: http).QueryAsync("hello");
         Assert.True(answer.Route is { Id: "claude-cli-work", Provider: "claude" },
             "The connection that answered keeps the name the Desktop gives it, and its provider");
@@ -153,35 +146,67 @@ public class DesktopClientTests : OfflineTest
     }
 
     [Fact]
-    public async Task TheAppsOwnSettingsGoWithEveryRequest()
+    public async Task TheAppsSettingsGoWithEveryRequest()
     {
         var own = Path.Combine(Folder, "ai.json");
         await File.WriteAllTextAsync(own, """
             // This app's own connections, in its order
             { "openai": { "cli": {} }, "claude": { "model": "claude-opus-5-5", "cli": { "reservePercent": 25 } }, }
             """);
-        var sent = new List<string?>();
+        var sent = new List<string>();
         using var http = new HttpClient(new Stub((req, _) =>
         {
-            sent.Add(req.Headers.TryGetValues("X-Herrick-Settings", out var values) ? values.Single() : null);
+            sent.Add(req.Headers.GetValues("X-Herrick-Settings").Single());
             return req.RequestUri!.AbsolutePath == "/api/connections"
                 ? Json(HttpStatusCode.OK, Array.Empty<object>())
                 : Answer("hello", Attempts[1]);
         }));
-        await new HerrickDesktop("my-app", http: http) { SettingsPath = own }.QueryAsync("hello");
-        await new HerrickDesktop("my-app", http: http) { SettingsPath = own }.GetAvailabilityAsync();
-        await new HerrickDesktop("my-app", http: http) { SettingsPath = null }.QueryAsync("hello");
-        await new HerrickDesktop("my-app", http: http) { SettingsPath = Path.Combine(Folder, "none.json") }.QueryAsync("hello");
+        var ai = new HerrickDesktop("my-app", http: http) { SettingsPath = own };
+        await ai.QueryAsync("hello");
+        await ai.GetAvailabilityAsync();
         const string oneLine = """{"openai":{"cli":{}},"claude":{"model":"claude-opus-5-5","cli":{"reservePercent":25}}}""";
-        Assert.True(sent is [oneLine, oneLine, null, null],
-            "The app's ai.json goes with prompts and readings as one line without its comments; without one, the Desktop's answer");
+        Assert.True(sent is [oneLine, oneLine], "The app's ai.json goes with prompts and readings as one line without its comments");
         Assert.True(new HerrickDesktop("my-app").SettingsPath is { } found && Path.GetFileName(found) == "ai.json" &&
             Path.IsPathFullyQualified(found) && File.Exists(found),
             "By default, the ai.json in the working directory or beside the app");
 
         await File.WriteAllTextAsync(own, """{ "openai": """);
-        var broken = await Assert.ThrowsAsync<JsonException>(() =>
-            new HerrickDesktop("my-app", http: http) { SettingsPath = own }.QueryAsync("hello"));
-        Assert.True(broken.Message.StartsWith(own) && sent.Count == 4, "A broken ai.json stops the prompt before it is sent");
+        var broken = await Assert.ThrowsAsync<JsonException>(() => ai.QueryAsync("hello"));
+        File.Delete(own);
+        var missing = await Assert.ThrowsAsync<FileNotFoundException>(() => ai.QueryAsync("hello"));
+        Assert.True(broken.Message.StartsWith(own) && missing.FileName == own && sent.Count == 2,
+            "A broken or missing ai.json stops the prompt before it is sent");
+    }
+
+    [Fact]
+    public async Task SettingsMadeInCodeGoInstead()
+    {
+        // Every provider, in another order than Settings declares them in.
+        var settings = new Settings
+        {
+            FetchQuota = false, TimeoutSeconds = 60,
+            Ollama = new("llama"),
+            FoundryLocal = new("qwen", "http://localhost:5272"),
+            OpenAICompatible = new("deepseek", Api: [new(Var(Key), "https://x.invalid/v1", AllowPayAsYouGo: false)]),
+            AzureFoundry = new("deployment", Api: [new(Var(Key), Var(Url), MonthlyBudget: 149.80m, BudgetResetsOn: 14)],
+                Price: new(2, 10, 0.5m)),
+            ChatGPT = new("gpt-6.3-astra", Folder, NewChat: true, Effort: "high"),
+            Copilot = new("claude-sonnet-5.5", Cli: [new()]),
+            Claude = new("claude-opus-5-5", "low", Cli: [new(ReservePercent: 25), new(Home: Folder)],
+                Api: [new(Var(Key), Workspace: "wrkspc_1", Batch: true)]),
+            OpenAI = Api(),
+            Grok = Cli(),
+            Gemini = Cli()
+        };
+        string sent = null!;
+        using var http = new HttpClient(new Stub((req, _) =>
+        {
+            sent = req.Headers.GetValues("X-Herrick-Settings").Single();
+            return Answer("hello", Attempts[1]);
+        }));
+        await new HerrickDesktop("my-app", settings, http: http).QueryAsync("hello");
+        var read = Settings.Parse(sent);
+        Assert.True(read is { FetchQuota: false, TimeoutSeconds: 60 } && read.Routes().SequenceEqual(settings.Routes()),
+            "Settings made in code reach the Desktop as they are, with the providers in the order they were set");
     }
 }

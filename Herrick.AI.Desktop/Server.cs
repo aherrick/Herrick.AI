@@ -13,7 +13,7 @@ namespace Herrick.AI.Desktop;
 sealed record DesktopOptions(string Url, string Folder, TimeSpan PollInterval, bool Tray);
 
 /// <summary>
-/// The local server behind the tray icon: the dashboard, its data and an OpenAI-compatible chat endpoint. It only
+/// The local server behind the tray icon: the dashboard, its data and the endpoint that answers apps' prompts. It only
 /// answers requests from this machine.
 /// </summary>
 static class Server
@@ -39,7 +39,7 @@ static class Server
         builder.Configuration["AllowedHosts"] = "localhost;127.0.0.1;[::1]";
         builder.Services.AddSingleton(options);
         builder.Services.AddSingleton(new UsageDb(Path.Combine(folder, "usage.db")));
-        builder.Services.AddSingleton(services => new Gateway(SettingsFile(folder), services.GetRequiredService<UsageDb>()));
+        builder.Services.AddSingleton<Gateway>();
         builder.Services.AddSingleton<Poller>();
         builder.Services.AddHostedService(services => services.GetRequiredService<Poller>());
         builder.Services.AddSingleton<Updates>();
@@ -54,19 +54,7 @@ static class Server
             return Task.CompletedTask;
         });
         app.MapDashboard();
-        app.MapOpenAI();
+        app.MapPrompts();
         return app;
-    }
-
-    // The first run starts from the example ai.json built into the app.
-    static string SettingsFile(string folder)
-    {
-        var path = Path.Combine(folder, "ai.json");
-        if (File.Exists(path)) return path;
-        using var example = typeof(Server).Assembly.GetManifestResourceStream("ai.json")
-            ?? throw new InvalidOperationException("The example ai.json is missing from the build.");
-        using var file = new FileStream(path, FileMode.CreateNew);
-        example.CopyTo(file);
-        return path;
     }
 }

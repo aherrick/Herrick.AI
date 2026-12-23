@@ -22,8 +22,6 @@
   <ItemGroup>
     <EmbeddedResource Include="../assets/icon.ico" LogicalName="icon.ico" />
     <EmbeddedResource Include="Dashboard/index.html" LogicalName="dashboard.html" />
-    <!-- Written to the data folder on first run, as the starting ai.json, so the exe needs no files beside it. -->
-    <EmbeddedResource Include="../ai.json" LogicalName="ai.json" />
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

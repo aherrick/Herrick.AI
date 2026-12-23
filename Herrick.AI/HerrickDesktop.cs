@@ -7,11 +7,10 @@ using Herrick.AI.Providers;
 namespace Herrick.AI;
 
 /// <summary>
-/// Sends prompts to Herrick.AI.Desktop on this computer. It answers with the connections in this app's own ai.json,
-/// sent with every request, or in the Desktop's own when the app has none. Apps share what the Desktop learns about
-/// each plan and key, and its dashboard shows what each one used. Answers, attempts and errors are the same as
-/// <see cref="HerrickAI"/>'s, and a prompt sent while the Desktop isn't running throws
-/// <see cref="UnavailableException"/> too. Create one and keep it.
+/// Sends prompts to Herrick.AI.Desktop on this computer. It answers with the connections in this app's settings, sent
+/// with every request. Apps share what the Desktop learns about each plan and key, and its dashboard shows what each
+/// one used. Answers, attempts and errors are the same as <see cref="HerrickAI"/>'s, and a prompt sent while the
+/// Desktop isn't running throws <see cref="UnavailableException"/> too. Create one and keep it.
 /// </summary>
 /// <example><code>
 /// var ai = new HerrickDesktop("my-app");
@@ -19,7 +18,7 @@ namespace Herrick.AI;
 /// </code></example>
 public sealed class HerrickDesktop : HerrickClient
 {
-    /// <summary>Where Herrick.AI.Desktop listens, unless its settings say otherwise.</summary>
+    /// <summary>Where Herrick.AI.Desktop listens, unless its appsettings.json says otherwise.</summary>
     public static readonly Uri DefaultUrl = new("http://localhost:7341/");
 
     static readonly HttpClient SharedHttp = new() { Timeout = Timeout.InfiniteTimeSpan };
@@ -27,8 +26,10 @@ public sealed class HerrickDesktop : HerrickClient
     readonly string app;
     readonly Uri url;
     readonly HttpClient http;
+    // The settings made in code, as JSON. Null when they're read from SettingsPath.
+    readonly string? settings;
 
-    /// <summary>Talks to Herrick.AI.Desktop for an app, which its dashboard shows by name.</summary>
+    /// <summary>Talks to Herrick.AI.Desktop for an app, which its dashboard shows by name, with the app's ai.json.</summary>
     /// <param name="app">This app's name, such as "my-app".</param>
     /// <param name="url">Where Herrick.AI.Desktop listens, when it isn't <see cref="DefaultUrl"/>.</param>
     /// <param name="http">Your own <see cref="HttpClient"/>. An answer can take minutes, so give it a long timeout.</param>
@@ -40,13 +41,23 @@ public sealed class HerrickDesktop : HerrickClient
         this.http = http ?? SharedHttp;
     }
 
+    /// <summary>Talks to Herrick.AI.Desktop for an app, with these settings instead of its ai.json.</summary>
+    /// <param name="app">This app's name, such as "my-app".</param>
+    /// <param name="settings">This app's settings, made in code or read with <see cref="Settings.Parse"/>.</param>
+    /// <param name="url">Where Herrick.AI.Desktop listens, when it isn't <see cref="DefaultUrl"/>.</param>
+    /// <param name="http">Your own <see cref="HttpClient"/>. An answer can take minutes, so give it a long timeout.</param>
+    public HerrickDesktop(string app, Settings settings, Uri? url = null, HttpClient? http = null) : this(app, url, http)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        this.settings = settings.ToJson();
+    }
+
     /// <summary>
-    /// This app's own ai.json, sent with every request so the Desktop answers with its connections. It is read each
-    /// time, so an edit applies to the next prompt, and its keys stay the ${NAME} written, which the Desktop fills in.
-    /// By default, ai.json in the working directory or beside the app. Null, or a file that isn't there: the Desktop's
-    /// own settings.
+    /// This app's ai.json, unless it gave its settings in code. It is read for each request, so an edit applies to the
+    /// next prompt, and its keys stay the ${NAME} written, which the Desktop fills in. By default, ai.json in the
+    /// working directory, or else beside the app.
     /// </summary>
-    public string? SettingsPath { get; init; } = Settings.AppFile();
+    public string SettingsPath { get; init; } = Settings.AppFile();
 
     /// <summary>
     /// What each connection this app's prompts would go to has left, in the order tried, without sending a prompt.
@@ -105,7 +116,6 @@ public sealed class HerrickDesktop : HerrickClient
         var content = await prompt.PartsAsync(ChatCompletions.TextPart, ChatCompletions.ImagePart, ct);
         var body = JsonSerializer.Serialize(new
         {
-            model = "herrick-ai",
             messages = ChatCompletions.Messages(prompt.Instructions, content),
             response_format = ChatCompletions.ResponseFormat(schema),
             stream = stream == null ? (bool?)null : true
@@ -192,23 +202,21 @@ public sealed class HerrickDesktop : HerrickClient
 
     HttpRequestMessage Request(HttpMethod method, string path)
     {
-        var settings = AppSettings();
+        var json = settings ?? ReadSettings();
         var request = new HttpRequestMessage(method, new Uri(url, path));
         request.Headers.TryAddWithoutValidation("X-Herrick-App", app);
-        if (settings != null) request.Headers.TryAddWithoutValidation("X-Herrick-Settings", settings);
+        request.Headers.TryAddWithoutValidation("X-Herrick-Settings", json);
         return request;
     }
 
     // The app's ai.json as one line of JSON for a header, without its comments: plain ASCII, as non-ASCII is escaped.
-    // Null when the app has none, so the Desktop's own settings answer.
-    string? AppSettings()
+    string ReadSettings()
     {
-        if (SettingsPath is not { } path || !File.Exists(path)) return null;
         try
         {
-            using var document = JsonDocument.Parse(File.ReadAllText(path), Settings.Document);
+            using var document = JsonDocument.Parse(File.ReadAllText(SettingsPath), Settings.Document);
             return JsonSerializer.Serialize(document.RootElement);
         }
-        catch (JsonException e) { throw new JsonException($"{path} is not valid JSON: {e.Message}", e); }
+        catch (JsonException e) { throw new JsonException($"{SettingsPath} is not valid JSON: {e.Message}", e); }
     }
 }
