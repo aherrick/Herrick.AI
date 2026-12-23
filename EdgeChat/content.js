@@ -1,156 +1,148 @@
-// Runs only in the new tab. Keep page-specific selectors here.
-async function askPage(question, images, continuing) {
-  const wait = async (test, ms) => {
-    const end = Date.now() + ms;
-    while (Date.now() < end) {
-      const value = test();
-      if (value) return value;
-      await new Promise(resolve => setTimeout(resolve, 400));
-    }
-  };
-  try {
-    const visible = el => el.getClientRects().length && getComputedStyle(el).visibility === "visible"
-      && !el.closest('[hidden],[inert],[aria-hidden="true"],aside,nav,[role="dialog"]');
-    const selector = 'textarea, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
-    const candidates = () => [...document.querySelectorAll(selector)].filter(el =>
-      visible(el) && !el.disabled && !el.readOnly && (el.isContentEditable || el.tagName === "TEXTAREA"));
-    function locate() {
-      const inputs = candidates();
-      const known = inputs.filter(el => el.matches('#prompt-textarea, .ProseMirror, [data-lexical-editor], [data-testid*="composer" i], [data-testid*="prompt" i]') ||
-        el.closest('[id*="composer" i], [data-testid*="composer" i], #prompt-textarea'));
-      if (known.length === 1) return known[0];
-      if (inputs.length === 1 && inputs[0].closest('main, [role="main"], form')) return inputs[0];
-    }
-    const editor = await wait(locate, 25000);
-    if (!editor) throw Error("No unique prompt box. Visible editors: " + candidates().length +
-      ", possible fields: " + document.querySelectorAll(selector).length +
-      ", frames: " + document.querySelectorAll("iframe").length + ", tab: " + document.visibilityState);
-    // A chat being continued shows its earlier turns first. A new chat has none.
-    const turns = () => document.querySelectorAll('[data-message-author-role]').length;
-    if (continuing) await wait(turns, 25000);
-    const before = turns();
-    if (before && !continuing || (editor.value || editor.innerText || "").trim())
-      throw Error("Existing chat or draft detected. Left untouched.");
+// What EdgeChat does in ChatGPT's page. All it looks for there is in this file, which may need updating when the page
+// changes. It's put in the tab again for each call, so it holds only functions.
 
-    if (images.length) {
-      // ChatGPT's own upload input, the one that takes several images. It can come a moment after the editor.
-      const fileInputs = () => [...document.querySelectorAll('input[type="file"]')];
-      const input = await wait(() => fileInputs().find(i => i.multiple && /image|^$/.test(i.accept || "")) ||
-        fileInputs().find(i => /image/.test(i.accept || "")), 15000);
-      if (!input) {
-        const found = fileInputs().map(i => (i.multiple ? "multiple " : "") + (i.accept || "any").slice(0, 40));
-        const buttons = [...(editor.closest("form") || document).querySelectorAll("button")].filter(visible)
-          .map(b => b.getAttribute("aria-label") || b.getAttribute("data-testid")).filter(Boolean).slice(0, 8);
-        throw Error("No file upload input found. File inputs: " + (found.join(", ") || "none") +
-          ". Buttons: " + (buttons.join(", ") || "none") + ". Nothing sent.");
-      }
-      // Only the composer's images count. Others come and go: a new chat's suggestions have icons that hide once
-      // something is attached, and a continued chat's earlier turns can still be loading theirs.
-      const composer = () => (locate() || editor).closest("form") || document;
-      const loose = () => [...composer().querySelectorAll("img")]
-        .filter(i => !i.closest("[data-message-author-role],[data-turn]")).length;
-      const shown = loose();
-      const files = new DataTransfer();
-      for (const { name, type, data } of images)
-        files.items.add(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name, { type }));
-      input.files = files.files;
-      input.dispatchEvent(new Event("change", { bubbles: true }));
-      // Each image shows in the composer once it's attached. A prompt without them would be answered without them, so
-      // it isn't sent, and the error says what the page said about them, which shows only for a moment.
-      let said = "";
-      if (!await wait(() => {
-        said = [...document.querySelectorAll('[role="alert"],[role="status"]')].map(e => e.innerText.trim())
-          .filter(Boolean).join(" ").slice(0, 200) || said;
-        return loose() - shown >= images.length;
-      }, 60000))
-        throw Error(`${loose() - shown} of the ${images.length} images showed in the composer` +
-          (said && `, and the page said: ${said.replace(/\.$/, "")}`) + ". Nothing sent.");
-    }
-
-    const box = locate() || editor;
-    box.focus();
-    if (!document.execCommand("insertText", false, question)) {
-      if (box.isContentEditable) box.textContent = question;
-      else Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, question);
-      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: question }));
-    }
-    const normalize = text => text.replace(/\s+/g, " ").trim();
-    const same = el => el && normalize(el.value || el.innerText || "") === normalize(question);
-    let reason = "No matching editor";
-    const send = await wait(() => {
-      const live = locate();
-      if (!live) { reason = "Editor disappeared or multiple editors found"; return; }
-      if (!same(live)) { reason = "Prompt changed or cleared after insertion"; return; }
-      const form = live.closest("form");
-      const buttons = root => [...root.querySelectorAll('button, [role="button"]')].filter(visible);
-      const label = b => [b.getAttribute("aria-label"), b.title, b.getAttribute("data-testid"),
-        b.id, b.getAttribute("data-tooltip"), b.querySelector("svg title")?.textContent,
-        b.innerText?.length <= 32 ? b.innerText : ""].filter(Boolean);
-      const enabled = b => !b.disabled && b.getAttribute("aria-disabled") !== "true";
-      const isSend = b => label(b).some(t => /^(send(?:[ _-](?:message|prompt|button|request|chat|query|now|your message))*|composer-submit-button|submit (?:message|prompt))(?:\s*[(\[].*)?$/i.test(t.trim()))
-        && !label(b).some(t => /voice|microphone|stop|record|feedback/i.test(t));
-      let local = [], matches = [];
-      for (let root = live.parentElement; root; root = root.parentElement) {
-        const list = buttons(root);
-        if (list.length && list.length <= 12) local = list;
-        matches = list.filter(isSend);
-        if (matches.length || root === form || root.matches('main,body,[role="main"]')) break;
-      }
-      if (!matches.length && form) {
-        matches = buttons(form).filter(b => b.matches('button[type="submit"]') &&
-          !label(b).some(t => /voice|microphone|stop|record|feedback|upload|attach|search/i.test(t)));
-      }
-      if (matches.length === 1 && enabled(matches[0])) return matches[0];
-      const hints = local.slice(-6).map(b => [b.getAttribute("aria-label"), b.getAttribute("data-testid"),
-        b.getAttribute("type")].filter(Boolean).join("/").slice(0,55) || "unlabeled");
-      reason = (matches.length > 1 ? "Multiple Send buttons" : matches.length ? "Send disabled" : "No Send match")
-        + ". Nearby buttons: " + (hints.join(", ") || "none");
-    }, images.length ? 180000 : 12000);
-    if (!send) throw Error(reason + ". Nothing sent.");
-    if (!same(locate()) || !send.isConnected || turns() !== before)
-      throw Error("Page changed before click. Nothing sent.");
-    send.click();
-    return { sent: true };
-  } catch (e) { return { error: e.message }; }
+// Sends a prompt, and returns the key of the turn before it.
+async function ask({ question, images, chat, model, effort, timeoutSeconds }) {
+  await waitFor("a prompt box that's ready, as it does once you're signed in", modelButton);
+  if (chat) await waitFor("the chat to continue", lastTurn);
+  const before = lastTurn()?.dataset.turnKey;
+  if (model || effort) await choose(model, effort);
+  if (images.length) await attach(images, timeoutSeconds);
+  write(question);
+  // Nothing else is ever sent, such as what the user had left in the box.
+  const plain = text => text.replace(/\s/g, "");
+  (await waitFor("the prompt ready to send", () => plain(promptBox().innerText).endsWith(plain(question)) &&
+    composer().querySelector('button[type="submit"]:enabled'))).click();
+  await waitFor("the prompt in the chat", () => newTurn(before), timeoutSeconds);
+  return before;
 }
 
-// Each check runs in the tab's current document, even after a navigation. The answer is the last reply, once it's
-// below the last prompt.
-function readReply() {
-  if (location.origin !== 'https://chatgpt.com') return { error: 'Unexpected tab origin' };
-  const main = document.querySelector('main, [role="main"]') || document.body;
-  if (!main) return { state: 'loading' };
-  const visible = e => e.getClientRects().length > 0 && !e.closest('aside, nav, [hidden], [aria-hidden="true"], [role="dialog"], [contenteditable="true"]');
-  const all = sel => [...main.querySelectorAll(sel)].filter(visible);
-  const user = '[data-message-author-role="user"],[data-turn="user"],[data-author="user"],[data-role="user"]';
-  const assistant = '[data-message-author-role="assistant"],[data-turn="assistant"],[data-author="assistant"],[data-role="assistant"],[data-testid="assistant-message"]';
-  const roles = all(assistant);
-  const blocks = all('.markdown, [class*="markdown-body"], [data-testid="message-content"], .prose').filter(e => !e.closest(user));
-  const controls = all('button,[role="button"]');
-  const names = b => ['aria-label','title','data-testid'].map(a=>b.getAttribute(a)||'');
-  const copies = controls.filter(b => !b.closest(user+',pre,code') && names(b).some(s=>/^copy(?: (?:response|message|text|answer|to clipboard)|-turn-action-button)?$/i.test(s)));
-  const stop = controls.some(b=>names(b).some(s=>/^stop(?: generating| streaming| response|-button)?$/i.test(s)));
-  // What the page shows, for an error to say, and none of its text.
-  const stats = 'assistant=' + roles.length + ', user=' + all(user).length + ', markdown=' + blocks.length +
-    ', copy=' + copies.length + ', stop=' + stop + ', marked=' + document.querySelectorAll('[data-message-author-role],[data-turn]').length +
-    ', dialogs=' + document.querySelectorAll('[role="dialog"]').length + ', view=' + innerWidth + 'x' + innerHeight + ' ' + document.visibilityState;
-  const textOf = e => {
-    const clone = e.cloneNode(true);
-    clone.querySelectorAll('button,[role="button"],svg,script,style,textarea,nav,aside,.sr-only,[aria-hidden="true"],[hidden],form').forEach(n=>n.remove());
-    // A code block's text is as the reply wrote it, which the Markdown around it isn't. It's read without its header,
-    // in the fences it had.
-    clone.querySelectorAll('pre').forEach(pre => pre.replaceWith('\n```\n' + (pre.querySelector('code') || pre).textContent + '\n```\n'));
-    clone.querySelectorAll('br,p,li,div,h1,h2,h3,h4,tr').forEach(n=>n.append('\n'));
-    return clone.textContent.replace(/\n{3,}/g,'\n\n').trim();
-  };
-  const last = roles.at(-1);
-  const copy = copies.at(-1);
-  // In a continued chat, the replies above this prompt aren't its answer.
-  if (!last || all(user).at(-1)?.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_PRECEDING)
-    return { text: '', complete: false, streaming: stop, state: stats + ', waiting for the reply' };
-  const parts = blocks.filter(b=>last.contains(b) && !blocks.some(o=>o!==b && last.contains(o) && o.contains(b)));
-  const text = parts.length ? parts.map(textOf).join('\n\n') : textOf(last);
-  // A finished reply has a row of actions under it, with a copy button.
-  const complete = !!copy && (last.contains(copy) || !!(last.compareDocumentPosition(copy) & 4));
-  return { text, complete, streaming: stop || (!complete && !!all('.result-streaming,[data-is-streaming="true"]').length), state: stats + ', chars=' + text.length };
+// The reply to the prompt sent after that turn, with its chat, once the page has marked it finished.
+function reply(before) {
+  const turn = newTurn(before);
+  if (!turn?.querySelector('[data-talvt-turn-state="complete"]')) return {};
+  const final = turn.querySelector("[data-final-response]");
+  if (!final) check(turn);
+  return { text: final && textOf(final), chat: location.pathname.match(/^\/c\/(?!local-)([^/]+)/)?.[1] };
+}
+
+function composer() { return document.querySelector("main form"); }
+
+function promptBox() { return composer()?.querySelector('[contenteditable="true"]'); }
+
+// The page loses a prompt that's sent before its models have loaded.
+function modelButton() { return composer()?.querySelector('[data-selected-reasoning-effort]:not([aria-busy="true"])'); }
+
+function lastTurn() { return [...document.querySelectorAll("[data-turn-key]")].at(-1); }
+
+function newTurn(before) {
+  const turn = lastTurn();
+  return turn?.dataset.turnKey === before ? null : turn;
+}
+
+function pause() { return new Promise(resolve => setTimeout(resolve, 250)); }
+
+// Waits for what the page should show next.
+async function waitFor(what, find, seconds = 30) {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause()) {
+    const found = find();
+    if (found) return found;
+  }
+  throw Error(`ChatGPT's page didn't show ${what}.`);
+}
+
+// Stops if the page has an alert there, as it does on an image it can't use, and in the turn of a reply that failed.
+function check(element) {
+  const alert = element?.querySelector('[role="alert"]');
+  if (!alert) return;
+  throw Error("ChatGPT says: " + [alert.ariaLabel, alert.innerText.split("\n")[0]].filter(Boolean).join(": "));
+}
+
+// Attaches the images and waits until they're uploaded. Until then, an image's preview is a blob.
+async function attach(images, seconds) {
+  const input = await waitFor("an upload for images",
+    () => composer().querySelector('input[type="file"][multiple][accept="image/*"]'));
+  const files = new DataTransfer();
+  for (const { name, type, data } of images) files.items.add(new File([Uint8Array.fromBase64(data)], name, { type }));
+  input.files = files.files;
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+  await waitFor(`all ${images.length} images uploaded`, () => {
+    const attached = composer().querySelector("[data-composer-attachments]");
+    check(attached);
+    return attached?.querySelectorAll('img:not([src^="blob:"])').length >= images.length;
+  }, seconds);
+}
+
+// Puts the prompt in place of what's in the box, such as one the user hasn't sent. It goes in a code block, as anywhere
+// else the page sends its Markdown escaped, with \* for *. A paste of 10,000 characters would become a file, so a long
+// prompt goes in parts, each below that even if it's all emoji, which count twice.
+function write(text) {
+  const [first, ...rest] = text.match(/[^]{1,4500}/gu);
+  const code = first.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  promptBox().focus();
+  document.execCommand("selectAll");
+  paste(first, `<p>Answer this prompt:</p><pre><code class="language-text">${code}</code></pre>`);
+  rest.forEach(part => paste(part));
+}
+
+function paste(text, html) {
+  const clipboardData = new DataTransfer();
+  clipboardData.setData("text/plain", text);
+  if (html) clipboardData.setData("text/html", html);
+  promptBox().dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+}
+
+function press(element, key) {
+  element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+}
+
+function models() { return [...document.querySelectorAll('[role="menuitemradio"]')]; }
+
+function modelName(item) { return item.querySelector("span").textContent; }
+
+function slider() { return document.querySelector('[role="menu"] [role="slider"]'); }
+
+// Chooses the model in the composer's menu, or keeps the one that's chosen, and then the effort.
+async function choose(model, effort) {
+  await waitFor("its models", () => {
+    if (modelButton()?.ariaExpanded === "false")
+      modelButton().dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0 }));
+    return models().length;
+  });
+  // "gpt-6.3-astra" is the page's GPT-6.3 Astra.
+  const key = name => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const find = () => models().find(item => model ? key(modelName(item)) === key(model) : item.ariaChecked === "true");
+  if (!find()) {
+    document.querySelector('[role="menu"] [aria-haspopup="menu"]').click();
+    await waitFor("its older models", () => document.querySelectorAll('[role="menu"]').length > 1);
+  }
+  const item = find();
+  if (!item) throw Error(`ChatGPT has no model "${model}". It has ${models().map(modelName).join(", ")}.`);
+  item.click();
+  await pause();
+  const there = () => !effort || modelButton().dataset.selectedReasoningEffort === effort;
+  // The slider goes one step for each key, up to its end and then down to the other.
+  for (const arrow of ["ArrowRight", "ArrowLeft"])
+    for (let last; !there() && last !== slider().ariaValueNow; await pause()) {
+      last = slider().ariaValueNow;
+      press(slider().closest("[data-reasoning-slider]"), arrow);
+    }
+  if (!there()) throw Error(`ChatGPT has no effort "${effort}" for ${modelName(item)}.`);
+  document.querySelectorAll('[role="menu"]').forEach(menu => press(menu, "Escape"));
+  await waitFor("its model menu closed", () => !models().length);
+}
+
+// The reply's text. A code block's is as the reply wrote it, which the Markdown around it isn't: there, a quote inside a
+// JSON string has lost its backslash. A link's address isn't in the text, so it's added.
+function textOf(reply) {
+  const copy = reply.cloneNode(true);
+  const each = (selector, change) => copy.querySelectorAll(selector).forEach(change);
+  each('[data-conversation-role],[data-markdown-copy="exclude"],[aria-hidden="true"]', e => e.remove());
+  each("ul,ol", e => e.before("\n"));
+  each('br,p,li,h1,h2,h3,h4,h5,h6,tr,[data-math-display="true"]', e => e.after("\n"));
+  each("th,td", e => e.append("\t"));
+  each("[data-math-source]", e => e.replaceWith(e.dataset.mathSource));
+  each("[data-code-block]", e => e.replaceWith("\n```\n" + e.querySelector("code").textContent + "\n```\n"));
+  each('a[href^="http"]', e => e.textContent.includes("://") || e.replaceWith(`[${e.textContent}](${e.href})`));
+  return copy.textContent.replace(/\n{3,}/g, "\n\n").trim();
 }

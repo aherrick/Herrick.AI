@@ -37,7 +37,12 @@
     //   "effort": "medium"
     // }
   },
-  // "chatgpt": { "model": "chatgpt", "extension": "C:\\code\\Herrick.AI\\EdgeChat" },
+  // "chatgpt": {
+  //   "model": "gpt-6.3-astra",   // as ChatGPT's page names it, or "chatgpt" for the one chosen there
+  //   "effort": "medium",
+  //   "extension": "C:\\code\\Herrick.AI\\EdgeChat",
+  //   "newChat": false            // true: a new chat for every prompt, instead of the same one for all
+  // },
   "claude": {
     "model": "claude-opus-5-5",
     "effort": "low",

@@ -234,14 +234,24 @@ public sealed class HerrickAI
                 try { OnAttempt?.Invoke(attempt); } catch (Exception) { }
             }
 
-            if (Unavailable(connection) is { } unavailable)
+            // Passes over a connection that can't be tried now, and defers one that would bill.
+            bool PassOver()
             {
-                Report(unavailable, skipped: true);
-                return null;
+                if (Unavailable(connection) is { } unavailable)
+                {
+                    Report(unavailable, skipped: true);
+                    return true;
+                }
+                if (defer != null && Bills(connection))
+                {
+                    defer.Add(connection);
+                    return true;
+                }
+                return false;
             }
-            if (defer != null && Bills(connection))
+
+            if (PassOver())
             {
-                defer.Add(connection);
                 return null;
             }
             if (CanUse?.Invoke(route) == false)
@@ -252,17 +262,6 @@ public sealed class HerrickAI
             if (FetchQuota)
             {
                 await CheckQuotaAsync(connection, requestId, force: false, ct);
-                if (Wait(connection) is { } wait)
-                {
-                    Report(wait.Reason, skipped: true);
-                    return null;
-                }
-                // The check can find a plan used up and running on paid overage.
-                if (defer != null && Bills(connection))
-                {
-                    defer.Add(connection);
-                    return null;
-                }
             }
 
             Reply? reply = null;
@@ -273,8 +272,19 @@ public sealed class HerrickAI
                 wrote = true;
                 stream(text);
             };
+            var turn = connection.Provider.Turn;
+            if (turn != null)
+            {
+                await turn.WaitAsync(ct);
+            }
             try
             {
+                // The check can find a plan used up, or running on paid overage, and the prompt this one waited for may
+                // have failed.
+                if (PassOver())
+                {
+                    return null;
+                }
                 // A batch answers whole, so it isn't asked to stream, and it may take far longer than an API.
                 await using var call = new Call(http, settings, Clock, prompt, Key(route), route.Batch ? null : write);
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -329,6 +339,7 @@ public sealed class HerrickAI
                 connection.CoolDown(Later, status);
                 Report(status);
             }
+            finally { turn?.Release(); }
             if (wrote) throw new UnavailableException([.. attempts]);
             return null;
         }

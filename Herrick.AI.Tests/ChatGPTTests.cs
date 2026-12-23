@@ -1,37 +1,53 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Herrick.AI.Providers;
 
 namespace Herrick.AI.Tests;
 
 /// <summary>
 /// ChatGPT in Edge, with a stand-in for the EdgeChat extension: each side proves it knows the secret in pair.js, and
-/// then prompts go over for their answers, in one chat unless each is to start its own.
+/// then prompts go over for their answers, one at a time, in one chat unless each is to start its own.
 /// </summary>
 public class ChatGPTTests : OfflineTest
 {
     const string Secret = "0123456789ABCDEF";
-    static readonly Uri Edge = new("ws://127.0.0.1:51749/edge");
+    static readonly Uri Edge;
+
+    static ChatGPTTests()
+    {
+        // Herrick.AI.Desktop may be listening on the usual port, for the real extension.
+        using var free = new TcpListener(IPAddress.Loopback, 0);
+        free.Start();
+        ChatGPTBrowser.Port = ((IPEndPoint)free.LocalEndpoint).Port;
+        Edge = new($"ws://127.0.0.1:{ChatGPTBrowser.Port}/edge");
+    }
+
+    public ChatGPTTests()
+    {
+        File.WriteAllText(Path.Combine(Folder, "pair.js"), $"const secret = '{Secret}';");
+        WaitUntilGone();
+    }
+
+    HerrickAI ChatGPT(string settings = """ "model": "chatgpt" """, int timeoutSeconds = 300, Clock? clock = null) =>
+        new(Settings.Parse($$"""
+            {
+              "timeoutSeconds": {{timeoutSeconds}},
+              "chatgpt": { {{settings}}, "extension": {{JsonSerializer.Serialize(Folder)}} }
+            }
+            """)) { Clock = clock ?? new() };
 
     [Fact]
     public async Task TheExtensionAnswersOnceEachSideHasProvedItself()
     {
-        // Herrick.AI.Desktop may be listening for the real extension.
-        using (var probe = new HttpListener { Prefixes = { "http://127.0.0.1:51749/" } })
-        {
-            try { probe.Start(); }
-            catch (HttpListenerException) { Assert.Skip("Something else listens on port 51749."); }
-        }
-        await File.WriteAllTextAsync(Path.Combine(Folder, "pair.js"), $"const secret = '{Secret}';");
         var image = Path.Combine(Folder, "front.png");
         await File.WriteAllBytesAsync(image, [1, 2, 3]);
         var clock = new Clock();
-        var ai = new HerrickAI(Settings.Parse($$"""
-            { "chatgpt": { "model": "chatgpt", "extension": {{JsonSerializer.Serialize(Folder)}} } }
-            """)) { Clock = clock };
+        var ai = ChatGPT(clock: clock);
         var asked = ai.QueryAsync(new Prompt("Describe it:", Part.Image(image)) { Instructions = "Be brief." });
 
         using var edge = await ConnectAsync();
@@ -46,8 +62,10 @@ public class ChatGPTTests : OfflineTest
         Assert.True(text == "Be brief.\n\nDescribe it:\n[Attached image 1]\n" &&
             question["images"] is JsonArray and [{ } attached] && (string?)attached["name"] == "1-front.png" &&
             (string?)attached["type"] == "image/png" && (string?)attached["data"] == "AQID" &&
-            (int?)question["timeoutSeconds"] == 300 && question["chat"] == null,
-            "A new chat gets the text, which notes where the image goes, the image as a file, and how long it has");
+            (int?)question["timeoutSeconds"] == 300 && question["chat"] == null && question["model"] == null &&
+            question["effort"] == null,
+            "A new chat gets the text, which notes where the image goes, the image as a file, and how long it has, and " +
+            "the page keeps its model");
         await SendAsync(edge, "ping");
         await SendAsync(edge, $$"""{"id":"{{id}}","progress":"Opening a fresh chat"}""");
         await SendAsync(edge, """{"id":"another","answer":"Not this one."}""");
@@ -79,9 +97,7 @@ public class ChatGPTTests : OfflineTest
         Assert.True(await retried is { Text: "Yes." } && question["chat"] == null,
             "Once its cooldown is over, the prompt after one that went wrong starts a new chat");
 
-        var fresh = new HerrickAI(Settings.Parse($$"""
-            { "chatgpt": { "model": "chatgpt", "extension": {{JsonSerializer.Serialize(Folder)}}, "newChat": true } }
-            """));
+        var fresh = ChatGPT(""" "model": "chatgpt", "newChat": true """);
         var first = fresh.QueryAsync("New?");
         await ReplyAsync(edge, """{"answer":"Yes.","chat":"c3"}""");
         await first;
@@ -100,15 +116,45 @@ public class ChatGPTTests : OfflineTest
 
         // Edge closes between prompts, and its extension connects again once it's back.
         edge.Abort();
-        await Task.Delay(200);
+        WaitUntilGone();
         var waited = fresh.QueryAsync("Still there?");
-        using var back = await ConnectAsync();
-        nonce = await ReadAsync(back);
-        await SendAsync(back, client + "." + Sign("client" + nonce + client));
-        await ReadAsync(back);
+        using var back = await PairAsync();
         await ReplyAsync(back, """{"answer":"Yes."}""");
         Assert.True(await waited is { Text: "Yes." },
             "A prompt sent while the extension is gone waits for it to connect again, instead of failing");
+    }
+
+    [Fact]
+    public async Task ThePageChoosesTheModelAndEffortTheSettingsName()
+    {
+        var asked = ChatGPT(""" "model": "gpt-6.3-astra", "effort": "high" """).QueryAsync("Hello?");
+        using var edge = await PairAsync();
+        var question = await ReplyAsync(edge, """{"answer":"Hello."}""");
+        Assert.True((string?)question["model"] == "gpt-6.3-astra" && (string?)question["effort"] == "high" &&
+            await asked is { Model: "gpt-6.3-astra" });
+    }
+
+    [Fact]
+    public async Task APromptWaitsForTheOneBeforeItAndThenHasItsWholeTime()
+    {
+        var hello = ChatGPT().QueryAsync("Hello?");
+        using var edge = await PairAsync();
+        await ReplyAsync(edge, """{"answer":"Hello."}""");
+        await hello;
+
+        var ai = ChatGPT(timeoutSeconds: 2);
+        var both = Task.WhenAll(ai.QueryAsync("First?"), ai.QueryAsync("Second?"));
+        await ReplyAsync(edge, """{"answer":"Yes."}""", after: 1200);
+        await ReplyAsync(edge, """{"answer":"Yes."}""", after: 1200);
+        Assert.True((await both).All(result => result.Text == "Yes."),
+            "Two prompts at once are answered in turn, though the second has its answer later than its time from the start");
+
+        Task<UnavailableException>[] failing = [.. new[] { "Third?", "Fourth?" }.Select(prompt =>
+            Assert.ThrowsAsync<UnavailableException>(() => ai.QueryAsync(prompt)))];
+        await ReplyAsync(edge, """{"error":"ChatGPT says: No response."}""");
+        var attempts = (await Task.WhenAll(failing)).SelectMany(e => e.Attempts).ToArray();
+        Assert.True(attempts.All(a => a.Status == "ChatGPT says: No response.") && attempts.Count(a => a.Skipped) == 1,
+            "When one goes wrong, the one waiting behind it moves on to the next connection without being sent");
     }
 
     static string Sign(string text, string secret = Secret) =>
@@ -134,13 +180,29 @@ public class ChatGPTTests : OfflineTest
         }
     }
 
+    // The extension once it's connected and each side has proved itself.
+    static async Task<ClientWebSocket> PairAsync()
+    {
+        var edge = await ConnectAsync();
+        var nonce = await ReadAsync(edge);
+        await SendAsync(edge, "client." + Sign("client" + nonce + "client"));
+        await ReadAsync(edge);
+        return edge;
+    }
+
+    // A prompt would still go to a connection that has only just ended, such as the one of the test before.
+    static void WaitUntilGone() => Assert.True(SpinWait.SpinUntil(() => !ChatGPTBrowser.Connected, 5000),
+        "Herrick.AI notices that the extension is gone");
+
     static Task SendAsync(WebSocket socket, string text) =>
         socket.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, default);
 
-    // The extension's side of a prompt: what it was asked, once it has sent this reply with the prompt's id.
-    static async Task<JsonNode> ReplyAsync(WebSocket edge, string reply)
+    // The extension's side of a prompt: what it was asked, once it has sent this reply with the prompt's id, after as
+    // many milliseconds.
+    static async Task<JsonNode> ReplyAsync(WebSocket edge, string reply, int after = 0)
     {
         var question = JsonNode.Parse(await ReadAsync(edge))!;
+        await Task.Delay(after);
         var message = JsonNode.Parse(reply)!;
         message["id"] = (string)question["id"]!;
         await SendAsync(edge, message.ToJsonString());

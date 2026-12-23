@@ -46,7 +46,7 @@ Gemini answers first. If it fails or runs out, Ollama answers. Create one client
 
 Give each provider a `model`. Add `"cli": {}` to use its CLI on your plan, and an `api` to use its API with your key. Foundry Local and Ollama need only the `model`, and cost nothing.
 
-ChatGPT needs that folder too: `"chatgpt": { "model": "chatgpt", "extension": "C:\\code\\Herrick.AI\\EdgeChat" }`. Its prompts go one at a time to the same chat, in an Edge window of EdgeChat's own, which must stay in view, and a new chat starts after one goes wrong. Add `"newChat": true` to start a new chat for every prompt.
+ChatGPT needs that folder too: `"chatgpt": { "model": "chatgpt", "extension": "C:\\code\\Herrick.AI\\EdgeChat" }`. Its prompts go one at a time to the same chat, in an Edge window of EdgeChat's own, which can stay minimized, and a new chat starts after one goes wrong. Add `"newChat": true` to start a new chat for every prompt. The model `chatgpt` is the one chosen on ChatGPT's page. To choose another, name it as the page does, such as `"model": "gpt-6.3-astra"`, and add an `effort`: `low` (Light there), `medium`, `high` or `xhigh` (Extra High).
 
 ### More than one account
 

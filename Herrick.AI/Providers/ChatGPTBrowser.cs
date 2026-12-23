@@ -13,12 +13,17 @@ namespace Herrick.AI.Providers;
 /// ChatGPT at chatgpt.com in your own Edge, through the EdgeChat extension. Herrick.AI listens on 127.0.0.1:51749, the
 /// extension connects, and each proves to the other that it knows the secret in the extension's pair.js. Each prompt
 /// opens a tab in the extension's own Edge window, on the chat the last answer came from or on a new chat, where its
-/// images are attached and its text sent, and the answer is read off the page.
+/// model and effort are chosen, its images attached and its text sent, and the answer is read off the page.
 /// </summary>
 internal sealed class ChatGPTBrowser(Route route) : Provider(route)
 {
-    // One Edge and one chat at a time, whichever route asks.
-    static readonly SemaphoreSlim Chat = new(1, 1);
+    /// <summary>Where Herrick.AI listens for the extension. Tests listen elsewhere, as the Desktop may be running.</summary>
+    internal static int Port { get; set; } = 51749;
+
+    /// <summary>Whether the extension is connected. Tests wait for one connection to end before the next.</summary>
+    internal static bool Connected => extension != null;
+
+    static readonly SemaphoreSlim OneAtATime = new(1, 1);
     static readonly Lock Starting = new();
     static HttpListener? listener;
     static byte[] secret = [];
@@ -26,6 +31,9 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
     // The chat the last answer came from, which the next prompt continues. A prompt that goes wrong forgets it, so
     // the next one starts a new chat instead of trying that one again.
     string? chat;
+
+    /// <summary>One Edge and one chat at a time, whichever route asks.</summary>
+    public override SemaphoreSlim Turn => OneAtATime;
 
     public override async Task<Reply> SendAsync(Call call, CancellationToken ct)
     {
@@ -43,14 +51,14 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
                 name = $"{i + 1}-{Path.GetFileName(path)}", type = Call.Mime(path),
                 data = Convert.ToBase64String(await File.ReadAllBytesAsync(path, ct))
             }));
-        await Chat.WaitAsync(ct);
         try
         {
             var connected = await ConnectedAsync(call, ct);
             await SendTextAsync(connected.Socket, JsonSerializer.Serialize(new
             {
                 id, question, images, timeoutSeconds = (int)call.Timeout.TotalSeconds,
-                chat = Route.NewChat ? null : chat
+                chat = Route.NewChat ? null : chat,
+                model = Model.Equals("chatgpt", StringComparison.OrdinalIgnoreCase) ? null : Model, effort = Effort
             }), ct);
             chat = null;
             // The answer comes, or why there's none. Anything else is passed over.
@@ -68,7 +76,6 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
         {
             throw new Miss("Edge disconnected", call.Later);
         }
-        finally { Chat.Release(); }
     }
 
     // From the first prompt on, with the secret in the extension's pair.js, which is made there if it's missing.
@@ -81,12 +88,12 @@ internal sealed class ChatGPTBrowser(Route route) : Provider(route)
             if (!File.Exists(pair))
                 File.WriteAllText(pair, $"const secret = '{Convert.ToHexString(RandomNumberGenerator.GetBytes(32))}';");
             secret = Encoding.UTF8.GetBytes(File.ReadAllText(pair).Split('\'')[1]);
-            var server = new HttpListener { Prefixes = { "http://127.0.0.1:51749/" } };
+            var server = new HttpListener { Prefixes = { $"http://127.0.0.1:{Port}/" } };
             try { server.Start(); }
             catch (HttpListenerException)
             {
                 server.Close();
-                throw new Miss("port 51749 in use", call.Later);
+                throw new Miss($"port {Port} in use", call.Later);
             }
             listener = server;
             _ = AcceptAsync(server);

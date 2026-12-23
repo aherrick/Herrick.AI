@@ -1,20 +1,19 @@
-importScripts("pair.js", "content.js");
-let socket;
+let socket, answering = 0;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function sign(text) {
   const bytes = new TextEncoder();
+  const secret = (await (await fetch("pair.js")).text()).split("'")[1];
   const key = await crypto.subtle.importKey("raw", bytes.encode(secret),
     { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const mac = await crypto.subtle.sign("HMAC", key, bytes.encode(text));
-  return Array.from(new Uint8Array(mac), b => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, bytes.encode(text))).toHex().toUpperCase();
 }
 
 // Herrick.AI listens here. Once each side has proved it knows the secret in pair.js, prompts come one at a time.
 function connect() {
-  if (socket && socket.readyState < 2) return;
+  if (socket?.readyState < 2) return;
   const ws = socket = new WebSocket("ws://127.0.0.1:51749/edge");
-  let proof, heartbeat, busy = false;
+  let proof, heartbeat;
   const timeout = setTimeout(() => ws.close(), 9000);
   ws.onclose = () => {
     clearTimeout(timeout);
@@ -26,105 +25,90 @@ function connect() {
       const client = crypto.randomUUID();
       proof = await sign("server" + data + client);
       ws.send(client + "." + await sign("client" + data + client));
-      return;
-    }
-    if (!heartbeat) {
+    } else if (!heartbeat) {
       if (data !== proof) return ws.close();
       clearTimeout(timeout);
       heartbeat = setInterval(() => ws.send("ping"), 20000);
       chrome.action.setBadgeText({ text: "ON" });
-      return;
+    } else {
+      const prompt = JSON.parse(data);
+      answering++;
+      const answer = await answerTo(prompt).catch(e => ({ error: e.message }));
+      answering--;
+      ws.send(JSON.stringify({ id: prompt.id, ...answer }));
     }
-    const { id, question, images, timeoutSeconds, chat } = JSON.parse(data);
-    if (busy) return ws.send(JSON.stringify({ id, error: "Busy" }));
-    busy = true;
-    try {
-      const start = Date.now();
-      // Herrick.AI names the chat its last answer came from, to continue it.
-      const tab = await openTab("https://chatgpt.com/" + (chat ? "c/" + chat : ""));
-      for (let i = 0; i < 80; i++) {
-        await delay(250);
-        if ((await chrome.tabs.get(tab.id)).status === "complete") break;
-      }
-      if (ws.readyState !== WebSocket.OPEN) return;
-      const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: askPage, args: [question, images, !!chat] });
-      if (injection?.result?.error) throw Error(injection.result.error);
-      // Stop a little before Herrick.AI does, so it hears why.
-      const answer = await waitForReply({ tabId: tab.id }, ws, start, Math.max(60, timeoutSeconds - 10) * 1000, question);
-      // The chat it's in, for the next prompt to continue.
-      const current = await chrome.tabs.get(tab.id);
-      ws.send(JSON.stringify({ id, answer, chat: new URL(current.url).pathname.match(/^\/c\/([^/]+)/)?.[1] }));
-      // The next prompt's tab replaces this one. One that went wrong stays, to show why.
-      await chrome.storage.session.set({ done: tab.id });
-    } catch (e) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id, error: e.message }));
-    } finally { busy = false; }
   };
+}
+
+// Edge keeps running the code it first loaded, even once the files have changed and Edge has restarted. So the version
+// that's running is noted as it's installed, and when manifest.json has another, the extension reloads itself.
+const latest = async () => (await (await fetch("manifest.json")).json()).version;
+self.addEventListener("install", event =>
+  event.waitUntil(latest().then(running => chrome.storage.local.set({ running }))));
+
+async function update() {
+  const { running } = await chrome.storage.local.get("running");
+  if (!answering && running !== await latest()) chrome.runtime.reload();
 }
 
 chrome.action.onClicked.addListener(connect);
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 chrome.alarms.onAlarm.addListener(connect);
+chrome.alarms.onAlarm.addListener(update);
 chrome.alarms.create("reconnect", { periodInMinutes: 0.5 });
 connect();
 
-// ChatGPT waits while its tab isn't showing: its images don't finish uploading and its reply doesn't come. So each
-// prompt opens as the tab showing in EdgeChat's own window, which is made once and kept, and must stay in view.
-async function openTab(url) {
-  const { windowId, done } = await chrome.storage.session.get(["windowId", "done"]);
-  const own = windowId && await chrome.windows.get(windowId).catch(() => null);
-  if (!own) {
-    const made = await chrome.windows.create({ url, focused: true });
-    await chrome.storage.session.set({ windowId: made.id });
-    return made.tabs[0];
+async function answerTo(prompt) {
+  // It stops a little before Herrick.AI does, so Herrick.AI hears why.
+  prompt.timeoutSeconds -= 10;
+  const end = Date.now() + prompt.timeoutSeconds * 1000;
+  // Herrick.AI names the chat its last answer came from, to continue it.
+  const tab = await openTab("https://chatgpt.com/" + (prompt.chat ? "c/" + prompt.chat : ""));
+  const before = await onPage(tab, "ask", prompt);
+  for (let last; Date.now() < end; await delay(1000)) {
+    const { text, chat } = await onPage(tab, "reply", before);
+    if (text && text === last) return { answer: text, chat };
+    last = text;
   }
-  if (own.state === "minimized") await chrome.windows.update(own.id, { state: "normal" });
-  const tab = await chrome.tabs.create({ windowId: own.id, url, active: true });
-  if (done) await chrome.tabs.remove(done).catch(() => {});
-  return tab;
+  throw Error(`ChatGPT didn't finish in ${prompt.timeoutSeconds} seconds.`);
 }
 
-async function waitForReply(target, ws, start, limit, question) {
-  // While its images upload, the prompt can show where the reply goes, so text that has the prompt's opening isn't the
-  // reply. It's compared in words alone, as the chat shows the prompt with its Markdown escaped. A short prompt is left
-  // out, as a reply could start the same way.
-  const words = text => text.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-  const opening = words(question).slice(0, 60);
-  let last = '', since = 0, state = 'waiting', url = '';
-  while (Date.now() - start < limit) {
-    await delay(750);
-    if (ws.readyState !== WebSocket.OPEN) throw Error('Herrick.AI disconnected');
-    const tab = await chrome.tabs.get(target.tabId);
-    const chat = (tab.url ? new URL(tab.url).pathname : "").match(/^\/c\/([^/]+)/)?.[1];
-    if (url && !chat) {
-      last = '';
-      state = 'Waiting for the chat page';
-      continue;
-    }
-    // A new chat moves from its local id to its saved one, and stays the same chat. No other move is expected.
-    if (chat && url && chat !== url) {
-      if (!url.startsWith('local-')) throw Error(`The chat moved from ${url} to ${chat}. Tab left open.`);
-      last = '';
-    }
-    if (chat) url = chat;
-    let snapshot;
-    try {
-      const [r] = await chrome.scripting.executeScript({ target, func: readReply });
-      snapshot = r?.result;
-    } catch (e) { state = e.message; last = ''; continue; }
-    if (snapshot?.error) throw Error(snapshot.error);
-    state = snapshot?.state || 'no document';
-    const prompt = opening.length >= 40 && words(snapshot?.text || '').includes(opening);
-    if (prompt) state += ', and the prompt shows where the reply goes';
-    if (!snapshot?.text || snapshot.streaming || prompt) { last = ''; continue; }
-    if (last !== snapshot.text) { last = snapshot.text; since = Date.now(); continue; }
-    if (Date.now() - since >= (snapshot.complete ? 1500 : 8000)) {
-      const current = await chrome.tabs.get(target.tabId);
-      if (current.url !== tab.url) { last = ''; continue; }
-      return last;
-    }
+// Each prompt's tab takes the place of the last one's, in an Edge window of EdgeChat's own, which opens minimized. A
+// prompt that Herrick.AI gave up on ends with its tab.
+async function openTab(url) {
+  const { tab: last } = await chrome.storage.local.get("tab");
+  const own = last && await chrome.tabs.get(last).catch(() => null);
+  const { id } = own ? await chrome.tabs.create({ windowId: own.windowId, url })
+    : (await chrome.windows.create({ url, state: "minimized" })).tabs[0];
+  await chrome.storage.local.set({ tab: id });
+  if (own) await chrome.tabs.remove(last);
+  for (let i = 0; i < 80; i++) {
+    await delay(250);
+    if ((await chrome.tabs.get(id)).status === "complete") break;
   }
-  throw Error('Reply not confirmed. ' + state + (state.includes(' hidden')
-    ? ". ChatGPT waits while its tab is out of view, so keep EdgeChat's window in view" : '') + '. Tab left open.');
+  await chrome.scripting.executeScript({ target: { tabId: id }, world: "MAIN", func: saveNothing });
+  return id;
+}
+
+// The page saves an unsent prompt and the chosen model for the next new chat, which may be the user's. In EdgeChat's tab
+// it only seems to, so both stay as the user left them.
+function saveNothing() {
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (value, key) {
+    return key === "codex.browser.persistedAtomState" ? this.count() : put.apply(this, arguments);
+  };
+}
+
+// Runs one of content.js's functions in the tab. An error there doesn't come back by itself.
+async function onPage(tabId, name, ...args) {
+  const target = { tabId };
+  await chrome.scripting.executeScript({ target, files: ["content.js"] });
+  const [{ result }] = await chrome.scripting.executeScript({
+    target, args: [name, args], func: async (name, args) => {
+      try { return { value: await self[name](...args) }; } catch (e) { return { error: e.message }; }
+    }
+  });
+  if (result.error) throw Error(result.error);
+  return result.value;
 }

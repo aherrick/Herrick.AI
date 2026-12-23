@@ -340,7 +340,10 @@ public sealed record LocalModelSettings(string Model, string? Endpoint = null, s
 }
 
 /// <summary>ChatGPT at chatgpt.com in your own Edge, through the EdgeChat extension, one prompt at a time.</summary>
-/// <param name="Model">The name its answers are reported with, such as "chatgpt". The page uses its own model.</param>
+/// <param name="Model">
+/// The model to choose on the page, by its name there: "gpt-6.3-astra" for GPT-6.3 Astra. "chatgpt" leaves the one that's
+/// chosen.
+/// </param>
 /// <param name="Extension">
 /// The EdgeChat extension's folder, the one loaded unpacked in edge://extensions. Herrick.AI writes its pair.js secret
 /// there if it's missing. It may hold ${NAME}.
@@ -349,8 +352,12 @@ public sealed record LocalModelSettings(string Model, string? Endpoint = null, s
 /// True to start a new chat for each prompt. Otherwise each prompt continues the chat the last answer came from, and
 /// the one after a prompt that goes wrong starts a new chat.
 /// </param>
-public sealed record ChatGPTSettings(string Model, string Extension, bool NewChat = false)
+/// <param name="Effort">
+/// The effort to choose on the page: "low" for its Light, "medium", "high", or "xhigh" for its Extra High. Leave it out
+/// for the one that's chosen.
+/// </param>
+public sealed record ChatGPTSettings(string Model, string Extension, bool NewChat = false, string? Effort = null)
 {
     internal Route[] Routes(string name) =>
-        [Settings.Valid(new(name, "browser", Model) { Home = Extension, NewChat = NewChat })];
+        [Settings.Valid(new(name, "browser", Model, Effort) { Home = Extension, NewChat = NewChat })];
 }

@@ -29,11 +29,11 @@ public class SettingsTests : OfflineTest
     public async Task ChatGPTIsAPlanInEdge()
     {
         var settings = Settings.Load(Write("""
-            { "chatgpt": { "model": "chatgpt", "extension": "C:\\EdgeChat\\Extension" } }
+            { "chatgpt": { "model": "gpt-6.3-astra", "effort": "high", "extension": "C:\\EdgeChat\\Extension" } }
             """));
         var route = (await new HerrickAI(settings).GetAvailabilityAsync()).Single().Route;
-        Assert.True(route is { Id: "chatgpt-browser", Provider: "chatgpt", Mode: "browser", Model: "chatgpt",
-            PayAsYouGo: false, Home: "C:\\EdgeChat\\Extension" },
+        Assert.True(route is { Id: "chatgpt-browser", Provider: "chatgpt", Mode: "browser", Model: "gpt-6.3-astra",
+            Effort: "high", PayAsYouGo: false, Home: "C:\\EdgeChat\\Extension" },
             "ChatGPT answers in Edge through the extension in its folder, and never bills as an API would");
     }
 

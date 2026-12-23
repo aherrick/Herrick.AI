@@ -23,6 +23,12 @@ internal abstract class Provider(Route route)
     /// <summary>The CLI's own variable for its folder, set to the route's home, or nothing for the usual folder.</summary>
     protected Dictionary<string, string>? HomeIn(string variable) => Home is { } home ? new() { [variable] = home } : null;
 
+    /// <summary>
+    /// Held by the prompt being answered, when the provider takes one at a time. The others wait for it, and only then
+    /// does their time to answer start.
+    /// </summary>
+    public virtual SemaphoreSlim? Turn => null;
+
     public abstract Task<Reply> SendAsync(Call call, CancellationToken ct);
 
     /// <summary>Every supported connection, by provider key and mode.</summary>
