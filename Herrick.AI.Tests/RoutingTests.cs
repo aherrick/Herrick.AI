@@ -114,25 +114,20 @@ public class RoutingTests : OfflineTest
         using var http = new HttpClient(stub);
         var client = new HerrickAI(Settings.Load(path), http);
         const string Limit = "HERRICK_AI_LIMIT_TEST";
-        try
-        {
-            Environment.SetEnvironmentVariable(Limit, "exhausted");
-            var first = await client.QueryAsync("hello");
-            var second = await client.QueryAsync("hello again");
-            Assert.True(first.Provider == "openai" && first.Attempts is
-                [{ Id: "gemini-cli", Status: "allowance exhausted", Skipped: true },
-                 { Id: "openai-api", Status: "ok", PayAsYouGo: true }] &&
-                second.Attempts[0] is { Id: "gemini-cli", Skipped: true } && second.Provider == "openai" && stub.Calls == 2,
-                "The plan goes first, and once it's used up an API that may charge answers until the plan resets");
-        }
-        finally { Environment.SetEnvironmentVariable(Limit, null); }
+        SetVariable(Limit, "exhausted");
+        var first = await client.QueryAsync("hello");
+        var second = await client.QueryAsync("hello again");
+        Assert.True(first.Provider == "openai" && first.Attempts is
+            [{ Id: "gemini-cli", Status: "allowance exhausted", Skipped: true },
+             { Id: "openai-api", Status: "ok", PayAsYouGo: true }] &&
+            second.Attempts[0] is { Id: "gemini-cli", Skipped: true } && second.Provider == "openai" && stub.Calls == 2,
+            "The plan goes first, and once it's used up an API that may charge answers until the plan resets");
     }
 
     [Fact]
     public async Task ImagesFailOverBetweenApis()
     {
-        var image = Path.Combine(Folder, "photo 1.png");
-        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        var image = Photo("photo 1.png");
         var probe = new Stub((req, content) =>
         {
             var json = JsonNode.Parse(content)!;
@@ -191,8 +186,7 @@ public class RoutingTests : OfflineTest
     [Fact]
     public async Task EachCliAnswersFromAFreshRun()
     {
-        var image = Path.Combine(Folder, "photo 1.png");
-        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        var image = Photo("photo 1.png");
         var codex = await new HerrickAI(new() { OpenAI = Cli() }).QueryAsync("color?", [image]);
         Assert.True(codex.Text.Contains("blue") && codex.Usage?.OutputTokens == 2,
             "Fresh Codex CLI invocation handles images and reports tokens");
@@ -247,28 +241,24 @@ public class RoutingTests : OfflineTest
             "A plan written after an API is still tried first");
 
         const string Limit = "HERRICK_AI_LIMIT_TEST";
-        try
+        // Grok is used up but pays for overage; Claude Code still has its plan.
+        SetVariable(Limit, "overage");
+        var planFirst = await new HerrickAI(new() { Grok = Cli(), Claude = Cli(), AllowPayAsYouGo = true }).QueryAsync("hello");
+        Assert.True(planFirst.Provider == "claude" && planFirst.Attempts is [{ Id: "claude-cli", PayAsYouGo: false }],
+            "A plan with allowance goes before another plan's paid overage");
+        var overage = await new HerrickAI(new() { Grok = Cli(), Gemini = Cli(), AllowPayAsYouGo = true }).QueryAsync("hello");
+        Assert.True(overage.Provider == "grok" && overage.Attempts is
+            [{ Id: "gemini-cli", Status: "allowance exhausted", Skipped: true }, { Id: "grok-cli", Status: "ok", PayAsYouGo: true }],
+            "Paid overage is tried after the plans, and its attempt is marked pay-as-you-go");
+        var own = await new HerrickAI(new() { Grok = new("test-model", "low", Cli: [new(FakeCli.Exe, AllowPayAsYouGo: true)]) })
+            .QueryAsync("hello");
+        var refused = await Assert.ThrowsAsync<UnavailableException>(() => new HerrickAI(new()
         {
-            // Grok is used up but pays for overage; Claude Code still has its plan.
-            Environment.SetEnvironmentVariable(Limit, "overage");
-            var planFirst = await new HerrickAI(new() { Grok = Cli(), Claude = Cli(), AllowPayAsYouGo = true }).QueryAsync("hello");
-            Assert.True(planFirst.Provider == "claude" && planFirst.Attempts is [{ Id: "claude-cli", PayAsYouGo: false }],
-                "A plan with allowance goes before another plan's paid overage");
-            var overage = await new HerrickAI(new() { Grok = Cli(), Gemini = Cli(), AllowPayAsYouGo = true }).QueryAsync("hello");
-            Assert.True(overage.Provider == "grok" && overage.Attempts is
-                [{ Id: "gemini-cli", Status: "allowance exhausted", Skipped: true }, { Id: "grok-cli", Status: "ok", PayAsYouGo: true }],
-                "Paid overage is tried after the plans, and its attempt is marked pay-as-you-go");
-            var own = await new HerrickAI(new() { Grok = new("test-model", "low", Cli: [new(FakeCli.Exe, AllowPayAsYouGo: true)]) })
-                .QueryAsync("hello");
-            var refused = await Assert.ThrowsAsync<UnavailableException>(() => new HerrickAI(new()
-            {
-                Grok = new("test-model", "low", Cli: [new(FakeCli.Exe, AllowPayAsYouGo: false)]), AllowPayAsYouGo = true
-            }).QueryAsync("hello"));
-            Assert.True(own.Attempts is [{ Id: "grok-cli", Status: "ok", PayAsYouGo: true }] &&
-                refused.Attempts is [{ Id: "grok-cli", Status: "allowance exhausted" }],
-                "A cli's own allowPayAsYouGo decides its paid overage, whatever the file allows");
-        }
-        finally { Environment.SetEnvironmentVariable(Limit, null); }
+            Grok = new("test-model", "low", Cli: [new(FakeCli.Exe, AllowPayAsYouGo: false)]), AllowPayAsYouGo = true
+        }).QueryAsync("hello"));
+        Assert.True(own.Attempts is [{ Id: "grok-cli", Status: "ok", PayAsYouGo: true }] &&
+            refused.Attempts is [{ Id: "grok-cli", Status: "allowance exhausted" }],
+            "A cli's own allowPayAsYouGo decides its paid overage, whatever the file allows");
     }
 
     [Fact]

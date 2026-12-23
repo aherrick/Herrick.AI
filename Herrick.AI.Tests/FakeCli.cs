@@ -158,21 +158,23 @@ static class FakeCli
         return 0;
     }
 
+    // The next ACP request, which must be this one.
+    static async Task<JsonNode> Read(string method)
+    {
+        var request = JsonNode.Parse((await Console.In.ReadLineAsync())!)!;
+        return request["method"]?.ToString() == method ? request : throw new Exception("Unexpected ACP method");
+    }
+
+    static void Reply(JsonNode request, object result) =>
+        Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = request["id"], result }));
+
     /// <summary>Copilot over ACP, with no tools: its answer arrives in pieces, with its thinking beside them.</summary>
     static async Task<int> CopilotAsync(string[] args)
     {
         if (CopilotHome() is not 0 and var wrong) return wrong;
         if (!args.Contains("--stdio") || !args.Contains("--available-tools=") || !args.Contains("--no-custom-instructions"))
             return 25;
-        async Task<JsonNode> Read(string method)
-        {
-            var message = JsonNode.Parse((await Console.In.ReadLineAsync())!)!;
-            if (message["method"]?.ToString() != method) throw new Exception("Unexpected ACP method");
-            return message;
-        }
-        void Reply(JsonNode message, object result) =>
-            Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = message["id"], result }));
-        void Update(object update) =>
+        static void Update(object update) =>
             Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", method = "session/update", @params = new { update } }));
         Reply(await Read("initialize"), new { agentCapabilities = new { promptCapabilities = new { image = true } } });
         Reply(await Read("session/new"), new { sessionId = "s1", configOptions = new[]
@@ -240,14 +242,6 @@ static class FakeCli
     /// <summary>A Gemini or Grok agent over ACP, which is how they read images.</summary>
     static async Task<int> AcpAsync(string[] args)
     {
-        async Task<JsonNode> Read(string method)
-        {
-            var message = JsonNode.Parse((await Console.In.ReadLineAsync())!)!;
-            if (message["method"]?.ToString() != method) throw new Exception("Unexpected ACP method");
-            return message;
-        }
-        void Reply(JsonNode message, object result) =>
-            Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id = message["id"], result }));
         var init = await Read("initialize");
         var scenario = Environment.GetEnvironmentVariable("HERRICK_AI_ACP_TEST");
         Reply(init, new { agentCapabilities = new { promptCapabilities = new { image = scenario != "unsupported" } } });
@@ -280,31 +274,24 @@ static class FakeCli
             Convert.FromBase64String(images[0]!["data"]!.ToString()).Length != 40000)
             return 18;
         Console.WriteLine("""{"jsonrpc":"2.0","id":90,"method":"session/request_permission","params":{}}""");
-        var permission = JsonNode.Parse((await Console.In.ReadLineAsync())!);
-        if (permission?["result"]?["outcome"]?["outcome"]?.ToString() != "cancelled") return 19;
+        static async Task<JsonNode?> Permission() =>
+            JsonNode.Parse((await Console.In.ReadLineAsync())!)?["result"]?["outcome"];
+        if ((await Permission())?["outcome"]?.ToString() != "cancelled") return 19;
         var staged = Path.Combine(Environment.CurrentDirectory, "staged.png");
+        void AskToRead(int id, string optionId) => Console.WriteLine(JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0", id, method = "session/request_permission", @params = new
+            {
+                toolCall = new { kind = "read", rawInput = new { target_file = staged } },
+                options = new[] { new { kind = "allow_once", optionId } }
+            }
+        }));
         await File.WriteAllBytesAsync(staged, Convert.FromBase64String(images[0]!["data"]!.ToString()));
-        Console.WriteLine(JsonSerializer.Serialize(new
-        {
-            jsonrpc = "2.0", id = 91, method = "session/request_permission", @params = new
-            {
-                toolCall = new { kind = "read", rawInput = new { target_file = staged } },
-                options = new[] { new { kind = "allow_once", optionId = "read-image" } }
-            }
-        }));
-        permission = JsonNode.Parse((await Console.In.ReadLineAsync())!);
-        if (permission?["result"]?["outcome"]?["optionId"]?.ToString() != "read-image") return 20;
+        AskToRead(91, "read-image");
+        if ((await Permission())?["optionId"]?.ToString() != "read-image") return 20;
         await File.WriteAllBytesAsync(staged, [9, 8, 7]);
-        Console.WriteLine(JsonSerializer.Serialize(new
-        {
-            jsonrpc = "2.0", id = 92, method = "session/request_permission", @params = new
-            {
-                toolCall = new { kind = "read", rawInput = new { target_file = staged } },
-                options = new[] { new { kind = "allow_once", optionId = "unrelated-file" } }
-            }
-        }));
-        permission = JsonNode.Parse((await Console.In.ReadLineAsync())!);
-        if (permission?["result"]?["outcome"]?["outcome"]?.ToString() != "cancelled") return 21;
+        AskToRead(92, "unrelated-file");
+        if ((await Permission())?["outcome"]?.ToString() != "cancelled") return 21;
         Console.WriteLine("""{"method":"session/update","params":{"update":{"sessionUpdate":"usage_update","used":99999}}}""");
         Console.WriteLine("""{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"{\"color\":"}}}}""");
         Console.WriteLine("""{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\"blue\"}"}}}}""");

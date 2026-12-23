@@ -33,8 +33,29 @@ public abstract class OfflineTest : IDisposable
     /// <summary>A new, empty folder for each test.</summary>
     protected string Folder { get; } = Directory.CreateTempSubdirectory("herrick-ai-test-").FullName;
 
+    readonly Dictionary<string, string?> variables = [];
+
+    /// <summary>Sets an environment variable until the test ends, when it's put back as it was.</summary>
+    protected void SetVariable(string name, string? value)
+    {
+        variables.TryAdd(name, Environment.GetEnvironmentVariable(name));
+        Environment.SetEnvironmentVariable(name, value);
+    }
+
+    /// <summary>An image file in the test's folder. Its bytes matter only to a test that names them.</summary>
+    protected string Photo(string name, byte[]? bytes = null)
+    {
+        var path = Path.Combine(Folder, name);
+        File.WriteAllBytes(path, bytes ?? [1, 2, 3]);
+        return path;
+    }
+
     public void Dispose()
     {
+        foreach (var (name, value) in variables)
+        {
+            Environment.SetEnvironmentVariable(name, value);
+        }
         // A CLI that was just stopped can hold a file a moment longer. A leftover temp folder does no harm.
         try { Directory.Delete(Folder, true); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

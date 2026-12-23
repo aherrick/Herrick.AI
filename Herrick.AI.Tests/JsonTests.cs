@@ -150,8 +150,7 @@ public class JsonTests : OfflineTest
             var typed = await new HerrickAI(settings).QueryAsync<House>("Describe a house.");
             Assert.True(typed.Data.Color == "blue", typed.Provider + " CLI receives its native JSON schema flag");
         }
-        var image = Path.Combine(Folder, "house.png");
-        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        var image = Photo("house.png");
         var codex = await new HerrickAI(new() { OpenAI = Cli() }).QueryAsync<House>("color?", [image]);
         Assert.True(codex.Data.Color == "blue", "Codex receives a schema file with a typed image request");
     }

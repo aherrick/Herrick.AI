@@ -6,35 +6,31 @@ namespace Herrick.AI.Tests;
 /// </summary>
 public class CopilotTests : OfflineTest
 {
-    const string Home = "COPILOT_HOME";
-    const string Scenario = "HERRICK_AI_COPILOT_TEST";
-    static readonly string[] Tokens = ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"];
-
-    // Runs a test with Copilot's own home set to a folder of the test's, signed in or not, and no token variables.
-    async Task Signed(bool signedIn, Func<Task> test)
+    // Copilot's own home is a folder of the test's, signed out, and no variable signs it in.
+    public CopilotTests()
     {
-        var saved = Tokens.Append(Home).ToDictionary(name => name, Environment.GetEnvironmentVariable);
-        var mine = Directory.CreateDirectory(Path.Combine(Folder, "copilot")).FullName;
-        if (signedIn)
-            await File.WriteAllTextAsync(Path.Combine(mine, "config.json"), """
-                // Copilot's own state
-                { "loggedInUsers": [{ "host": "https://github.com", "login": "someone" }] }
-                """);
-        try
+        foreach (var name in new[] { "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN" })
         {
-            foreach (var name in Tokens) Environment.SetEnvironmentVariable(name, null);
-            Environment.SetEnvironmentVariable(Home, mine);
-            await test();
+            SetVariable(name, null);
         }
-        finally
-        {
-            foreach (var (name, value) in saved) Environment.SetEnvironmentVariable(name, value);
-        }
+        SetVariable("COPILOT_HOME", Path.Combine(Folder, "copilot"));
+    }
+
+    // Signs in to Copilot in its own home, or in another, and returns that home.
+    string SignIn(string home = "copilot")
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Folder, home)).FullName;
+        File.WriteAllText(Path.Combine(folder, "config.json"), """
+            // Copilot's own state
+            { "loggedInUsers": [{ "host": "https://github.com", "login": "someone" }] }
+            """);
+        return folder;
     }
 
     [Fact]
-    public async Task CopilotStreamsFromAHomeOfItsOwn() => await Signed(true, async () =>
+    public async Task CopilotStreamsFromAHomeOfItsOwn()
     {
+        SignIn();
         var ai = new HerrickAI(new() { Copilot = Cli() });
         var answer = ai.StreamAsync("Say hello.");
         var pieces = new List<string>();
@@ -49,30 +45,36 @@ public class CopilotTests : OfflineTest
         Assert.True(limits is [{ Name: "1-month", Remaining: 42.7, Unit: LimitUnit.Percent }] &&
             limits[0].ResetsAt == new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero),
             "The monthly allowance is read for free, and unlimited chat is left out");
-    });
+    }
 
     [Fact]
-    public async Task AnExhaustedPlanAnswersOnlyAsPayAsYouGo() => await Signed(true, async () =>
+    public async Task AnExhaustedPlanAnswersOnlyAsPayAsYouGo()
     {
-        try
-        {
-            Environment.SetEnvironmentVariable(Scenario, "exhausted");
-            var plan = await Assert.ThrowsAsync<UnavailableException>(() =>
-                new HerrickAI(new() { Copilot = Cli() }).QueryAsync("Say hello."));
-            var overage = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: [new(FakeCli.Exe,
-                AllowPayAsYouGo: true)]) }).QueryAsync("Say hello.");
-            Assert.True(plan.Attempts is [{ Status: "allowance exhausted", Skipped: true }] &&
-                overage.Attempts is [{ Status: "ok", PayAsYouGo: true }],
-                "A used-up plan waits, unless its paid overage is allowed, which bills");
-        }
-        finally { Environment.SetEnvironmentVariable(Scenario, null); }
-    });
+        SignIn();
+        SetVariable("HERRICK_AI_COPILOT_TEST", "exhausted");
+        var plan = await Assert.ThrowsAsync<UnavailableException>(() =>
+            new HerrickAI(new() { Copilot = Cli() }).QueryAsync("Say hello."));
+        var overage = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: [new(FakeCli.Exe,
+            AllowPayAsYouGo: true)]) }).QueryAsync("Say hello.");
+        Assert.True(plan.Attempts is [{ Status: "allowance exhausted", Skipped: true }] &&
+            overage.Attempts is [{ Status: "ok", PayAsYouGo: true }],
+            "A used-up plan waits, unless its paid overage is allowed, which bills");
+    }
 
     [Fact]
-    public async Task CopilotNeedsASignIn() => await Signed(false, async () =>
+    public async Task CopilotCopiesItsSignInFromItsHome()
+    {
+        var second = new CliSettings(FakeCli.Exe, Home: SignIn("copilot-2"));
+        var answer = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: [second]) }).QueryAsync("Say hello.");
+        Assert.True(answer.Text == "Hello",
+            "Copilot signs in with the account in its home, though your own Copilot isn't signed in");
+    }
+
+    [Fact]
+    public async Task CopilotNeedsASignIn()
     {
         var failed = await Assert.ThrowsAsync<UnavailableException>(() =>
             new HerrickAI(new() { Copilot = Cli(), FetchQuota = false }).QueryAsync("Say hello."));
         Assert.True(failed.Attempts is [{ Status: "Copilot login required" }], "Without a sign-in, Copilot isn't started");
-    });
+    }
 }

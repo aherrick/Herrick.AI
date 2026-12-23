@@ -30,14 +30,10 @@ public class LocalServerTests : OfflineTest
         Assert.True(typed.Text.Contains("blue") && typed.Usage?.TotalTokens == 30 && typed.Route.Id == "ollama",
             "Ollama text result and usage");
         const string Variable = "HERRICK_AI_TEST_OLLAMA";
-        try
-        {
-            Environment.SetEnvironmentVariable(Variable, "http://127.0.0.1:11434");
-            var named = await new HerrickAI(new() { Ollama = new("on-device", Endpoint: Var(Variable)) }, http)
-                .QueryAsync("Return JSON with a color.");
-            Assert.True(named.Text.Contains("blue"), "An endpoint may come from ${NAME}");
-        }
-        finally { Environment.SetEnvironmentVariable(Variable, null); }
+        SetVariable(Variable, "http://127.0.0.1:11434");
+        var named = await new HerrickAI(new() { Ollama = new("on-device", Endpoint: Var(Variable)) }, http)
+            .QueryAsync("Return JSON with a color.");
+        Assert.True(named.Text.Contains("blue"), "An endpoint may come from ${NAME}");
         var cloud = await Assert.ThrowsAsync<UnavailableException>(() =>
             new HerrickAI(new() { Ollama = new("gpt-oss:120b-cloud") }, http).QueryAsync("hello"));
         Assert.True(cloud.Attempts is [{ Status: "Ollama cloud model disabled" }], "Ollama's cloud models are refused");

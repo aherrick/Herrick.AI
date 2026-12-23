@@ -12,6 +12,14 @@ public class BudgetTests : OfflineTest
     static ProviderSettings Budgeted(decimal budget) => new("test-model", "low",
         Api: [new(Var(Key), AllowPayAsYouGo: true, MonthlyBudget: budget)], Price: new(Input: 2, Output: 10));
 
+    // Five hours behind UTC, so a local midnight isn't UTC's.
+    static readonly TimeSpan Behind = TimeSpan.FromHours(-5);
+
+    static Clock At(DateTime local) => new()
+    {
+        Zone = TimeZoneInfo.CreateCustomTimeZone("Test", Behind, "Test", "Test"), Time = new(local, Behind)
+    };
+
     static Stub Never() => new((_, _) => throw new Exception("Unexpected request"));
 
     [Fact]
@@ -65,15 +73,10 @@ public class BudgetTests : OfflineTest
     {
         var never = Never();
         using var http = new HttpClient(never);
-        // 11 PM on New Year's Eve, five hours behind UTC, where it is already January.
-        var behind = TimeSpan.FromHours(-5);
-        var clock = new Clock
-        {
-            Zone = TimeZoneInfo.CreateCustomTimeZone("Test", behind, "Test", "Test"),
-            Time = new DateTimeOffset(2026, 12, 31, 23, 0, 0, behind)
-        };
+        // 11 PM on New Year's Eve, when it's already January in UTC.
+        var clock = At(new(2026, 12, 31, 23, 0, 0));
         var client = new HerrickAI(new() { OpenAI = Budgeted(5) }, http) { Clock = clock, SpentThisMonth = _ => 5 };
-        var renews = new DateTimeOffset(2027, 1, 1, 0, 0, 0, behind);
+        var renews = new DateTimeOffset(2027, 1, 1, 0, 0, 0, Behind);
         var e = await Assert.ThrowsAnyAsync<UnavailableException>(() => client.QueryAsync("hello"));
         Assert.True(e.Attempts is [{ Status: "monthly budget reached", Skipped: true }] &&
             e.Attempts[0].RetryAt == renews && e.RetryAt == renews && never.Calls == 0,
@@ -89,22 +92,17 @@ public class BudgetTests : OfflineTest
         var never = Never();
         using var http = new HttpClient(never);
         // 3 PM on December 16th, and the budget month starts on the 14th, the day a monthly credit arrives.
-        var behind = TimeSpan.FromHours(-5);
-        var clock = new Clock
-        {
-            Zone = TimeZoneInfo.CreateCustomTimeZone("Test", behind, "Test", "Test"),
-            Time = new DateTimeOffset(2026, 12, 16, 15, 0, 0, behind)
-        };
+        var clock = At(new(2026, 12, 16, 15, 0, 0));
         var budgeted = Budgeted(5);
         var settings = new Settings { OpenAI = budgeted with { Api = [budgeted.Api![0] with { BudgetResetsOn = 14 }] } };
         var client = new HerrickAI(settings, http) { Clock = clock, SpentThisMonth = _ => 5 };
-        var renews = new DateTimeOffset(2027, 1, 14, 0, 0, 0, behind);
+        var renews = new DateTimeOffset(2027, 1, 14, 0, 0, 0, Behind);
         var e = await Assert.ThrowsAnyAsync<UnavailableException>(() => client.QueryAsync("hello"));
         var availability = (await client.GetAvailabilityAsync()).Single();
         Assert.True(e.Attempts is [{ Status: "monthly budget reached", Skipped: true }] && e.RetryAt == renews &&
             availability is { Status: "monthly budget reached", SpentThisMonth: 5, Route.BudgetResetsOn: 14 } &&
             availability.RetryAt == renews && availability.BudgetResetsAt == renews &&
-            availability.Route.BudgetMonthStart(clock) == new DateTimeOffset(2026, 12, 14, 0, 0, 0, behind) &&
+            availability.Route.BudgetMonthStart(clock) == new DateTimeOffset(2026, 12, 14, 0, 0, 0, Behind) &&
             never.Calls == 0, "A spent budget waits for local midnight on its own day of next month");
     }
 
@@ -118,16 +116,15 @@ public class BudgetTests : OfflineTest
     [InlineData(31, "2027-02-15T12:00", "2027-01-31", "2027-02-28")]
     [InlineData(31, "2027-02-28T00:00", "2027-02-28", "2027-03-31")]
     [InlineData(30, "2028-02-29T09:00", "2028-02-29", "2028-03-30")]
-    public async Task ABudgetMonthRunsFromItsDayToTheSameDayNextMonth(int day, string now, string start, string end)
+    public async Task ABudgetMonthRunsFromItsDayToTheSameDayNextMonth(int day, DateTime now, DateTime start, DateTime end)
     {
-        var behind = TimeSpan.FromHours(-5);
-        DateTimeOffset At(string local) => new(DateTime.Parse(local, System.Globalization.CultureInfo.InvariantCulture), behind);
-        var clock = new Clock { Zone = TimeZoneInfo.CreateCustomTimeZone("Test", behind, "Test", "Test"), Time = At(now) };
+        var clock = At(now);
         var budgeted = Budgeted(5);
         var settings = new Settings { OpenAI = budgeted with { Api = [budgeted.Api![0] with { BudgetResetsOn = day }] } };
         var availability = (await new HerrickAI(settings, new HttpClient(Never())) { Clock = clock, SpentThisMonth = _ => 0 }
             .GetAvailabilityAsync()).Single();
-        Assert.True(availability.Route.BudgetMonthStart(clock) == At(start) && availability.BudgetResetsAt == At(end),
+        Assert.True(availability.Route.BudgetMonthStart(clock) == new DateTimeOffset(start, Behind) &&
+            availability.BudgetResetsAt == new DateTimeOffset(end, Behind),
             $"From {day} at {now}: {availability.Route.BudgetMonthStart(clock)} to {availability.BudgetResetsAt}");
     }
 

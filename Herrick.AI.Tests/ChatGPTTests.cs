@@ -44,8 +44,7 @@ public class ChatGPTTests : OfflineTest
     [Fact]
     public async Task TheExtensionAnswersOnceEachSideHasProvedItself()
     {
-        var image = Path.Combine(Folder, "front.png");
-        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        var image = Photo("front.png");
         var clock = new Clock();
         var ai = ChatGPT(clock: clock);
         var asked = ai.QueryAsync(new Prompt("Describe it:", Part.Image(image)) { Instructions = "Be brief." });

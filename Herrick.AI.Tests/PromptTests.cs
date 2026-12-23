@@ -8,20 +8,11 @@ public class PromptTests : OfflineTest
 {
     const string Built = """{"type":"object","additionalProperties":false,"required":["year"],"properties":{"year":{"type":"integer","minimum":1800}}}""";
 
-    async Task<(string Png, string Jpg)> Images()
-    {
-        var png = Path.Combine(Folder, "order.png");
-        var jpg = Path.Combine(Folder, "order.jpg");
-        await File.WriteAllBytesAsync(png, [1, 2, 3]);
-        await File.WriteAllBytesAsync(jpg, [4, 5, 6]);
-        return (png, jpg);
-    }
-
     [Fact]
     public async Task ApisGetPartsInOrderAndInstructionsAsTheSystemPrompt()
     {
-        var (png, jpg) = await Images();
-        var prompt = new Prompt("Which is older?", "First:", Part.Image(png), "Second:", Part.Image(jpg))
+        var prompt = new Prompt("Which is older?", "First:", Part.Image(Photo("order.png")), "Second:",
+            Part.Image(Photo("order.jpg")))
         {
             Instructions = "You date houses."
         };
@@ -82,24 +73,19 @@ public class PromptTests : OfflineTest
     [Fact]
     public async Task ClisGetInstructionsFirstOrAsTheSystemPrompt()
     {
-        var (png, _) = await Images();
         var trace = Path.Combine(Folder, "prompt-trace.txt");
-        try
-        {
-            Environment.SetEnvironmentVariable(Trace, trace);
-            var labelled = new Prompt("What color?", "Front:", Part.Image(png)) { Instructions = "Answer in one word." };
-            var codex = await new HerrickAI(new() { OpenAI = Cli(), FetchQuota = false }).QueryAsync(labelled);
-            var codexInput = (string)JsonNode.Parse(File.ReadAllLines(trace)[^1])!["input"]!;
-            var cli = await new HerrickAI(new() { Claude = Cli() })
-                .QueryAsync(new Prompt("What color?") { Instructions = "Answer in one word." });
-            var claudeRun = JsonNode.Parse(File.ReadAllLines(trace)[^1])!;
-            Assert.True(codex.Provider == "openai" && codexInput.StartsWith("Answer in one word.") &&
-                codexInput.IndexOf("Front:", StringComparison.Ordinal) < codexInput.IndexOf("[Attached image 1]", StringComparison.Ordinal) &&
-                cli.Provider == "claude" && (string?)claudeRun["system"] == "Answer in one word." &&
-                !((string)claudeRun["input"]!).Contains("Answer in one word."),
-                "CLIs get instructions first, or as Claude Code's system prompt, and labels before their images");
-        }
-        finally { Environment.SetEnvironmentVariable(Trace, null); }
+        SetVariable(Trace, trace);
+        var labelled = new Prompt("What color?", "Front:", Part.Image(Photo("front.png"))) { Instructions = "Answer in one word." };
+        var codex = await new HerrickAI(new() { OpenAI = Cli(), FetchQuota = false }).QueryAsync(labelled);
+        var codexInput = (string)JsonNode.Parse(File.ReadAllLines(trace)[^1])!["input"]!;
+        var cli = await new HerrickAI(new() { Claude = Cli() })
+            .QueryAsync(new Prompt("What color?") { Instructions = "Answer in one word." });
+        var claudeRun = JsonNode.Parse(File.ReadAllLines(trace)[^1])!;
+        Assert.True(codex.Provider == "openai" && codexInput.StartsWith("Answer in one word.") &&
+            codexInput.IndexOf("Front:", StringComparison.Ordinal) < codexInput.IndexOf("[Attached image 1]", StringComparison.Ordinal) &&
+            cli.Provider == "claude" && (string?)claudeRun["system"] == "Answer in one word." &&
+            !((string)claudeRun["input"]!).Contains("Answer in one word."),
+            "CLIs get instructions first, or as Claude Code's system prompt, and labels before their images");
     }
 
     [Fact]
@@ -227,9 +213,8 @@ public class PromptTests : OfflineTest
     [Fact]
     public async Task APromptCanAskForAType()
     {
-        var (png, _) = await Images();
         var typed = await new HerrickAI(new() { OpenAI = Cli(), FetchQuota = false })
-            .QueryAsync<House>(new Prompt("What color?", Part.Image(png)));
+            .QueryAsync<House>(new Prompt("What color?", Part.Image(Photo("house.png"))));
         Assert.True(typed.Data.Color == "blue", "A Prompt can ask for a type");
     }
 }

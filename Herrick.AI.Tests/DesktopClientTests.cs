@@ -32,8 +32,7 @@ public class DesktopClientTests : OfflineTest
     [Fact]
     public async Task ATypedAnswerComesBackWithItsAttempts()
     {
-        var image = Path.Combine(Folder, "front.png");
-        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        var image = Photo("front.png");
         JsonNode? sent = null;
         HttpRequestMessage? request = null;
         using var http = new HttpClient(new Stub((req, body) =>

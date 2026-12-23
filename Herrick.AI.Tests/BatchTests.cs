@@ -102,8 +102,7 @@ public class BatchTests : OfflineTest
     [InlineData("gemini")]
     public async Task EachPromptIsABatchOfOneAtHalfThePrice(string name)
     {
-        var image = Path.Combine(Folder, "house.png");
-        await File.WriteAllBytesAsync(image, [1, 2, 3]);
+        var image = Photo("house.png");
         var sent = new Sent();
         using var http = new HttpClient(Service(name, Answer(name), sent));
         var client = new HerrickAI(With(name, Batch()), http);
