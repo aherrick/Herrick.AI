@@ -242,20 +242,35 @@ public sealed record ProviderSettings(string Model, string? Effort = null,
     [property: JsonConverter(typeof(OneOrMore<ApiSettings>))] IReadOnlyList<ApiSettings>? Api = null,
     Price? Price = null)
 {
-    // Each cli is a sign-in and each api a key, counted from 1 in the order written: claude-cli, then claude-cli-2.
+    // Each cli is a sign-in and each api a key.
     internal Route[] Routes(string name, Settings settings)
     {
-        var clis = (Cli ?? []).Select((cli, i) => new Route(name, "cli", cli.Model ?? Model, cli.Effort ?? Effort,
+        var clis = (Cli ?? []).Select(cli => new Route(name, "cli", cli.Model ?? Model, cli.Effort ?? Effort,
             cli.AllowPayAsYouGo ?? settings.AllowPayAsYouGo, CliPath: cli.CliPath,
             Price: cli.Price ?? Price ?? Prices.Of(cli.Model ?? Model), MonthlyBudget: cli.MonthlyBudget,
             ReservePercent: cli.ReservePercent ?? settings.ReservePercent, BudgetResetsOn: cli.BudgetResetsOn ?? 1)
-            { Account = i + 1, Home = cli.Home });
-        var apis = (Api ?? []).Select((api, i) => new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
+            { Home = cli.Home });
+        var apis = (Api ?? []).Select(api => new Route(name, "api", api.Model ?? Model, api.Effort ?? Effort,
             api.AllowPayAsYouGo ?? true, Endpoint: api.Endpoint,
             Price: api.Price ?? Price ?? Prices.Of(api.Model ?? Model), MonthlyBudget: api.MonthlyBudget,
             BudgetResetsOn: api.BudgetResetsOn ?? 1)
-            { Account = i + 1, Key = api.Key, Workspace = api.Workspace, Batch = api.Batch });
-        return [.. clis.Concat(apis).Select(Settings.Valid)];
+            { Key = api.Key, Workspace = api.Workspace, Batch = api.Batch });
+        var taken = new HashSet<string>();
+        return [.. clis.Concat(apis).Select(route => Settings.Valid(route with { Id = Id(route, taken) }))];
+    }
+
+    // An account goes by its home's folder, not its place in the list, so it's the same connection in every app's
+    // settings. A number tells apart those that would share a name: claude-cli, claude-cli-work, claude-cli-2.
+    static string Id(Route route, HashSet<string> taken)
+    {
+        var home = Path.TrimEndingDirectorySeparator(Variables.Expand(route.Home) ?? "");
+        var name = Path.GetFileName(home).TrimStart('.') is { Length: > 0 } folder ? $"{route.Id}-{folder}" : route.Id;
+        var id = name;
+        for (var number = 2; !taken.Add(id); number++)
+        {
+            id = $"{name}-{number}";
+        }
+        return id;
     }
 }
 
@@ -290,8 +305,9 @@ sealed class OneOrMore<T> : JsonConverter<IReadOnlyList<T>> where T : class
 /// <param name="Home">
 /// The folder the CLI keeps its sign-in in, for another plan than the usual one, such as a second Claude plan. Sign in
 /// to it once with the CLI's own variable set to it: CLAUDE_CONFIG_DIR for Claude Code, CODEX_HOME for Codex, GROK_HOME
-/// for Grok or COPILOT_HOME for Copilot. Gemini's CLI has one sign-in per computer. It may hold ${NAME}. Without a
-/// home, the CLI uses its usual sign-in, or the folder its variable names when the app was started with it set.
+/// for Grok or COPILOT_HOME for Copilot. Gemini's CLI has one sign-in per computer. It may hold ${NAME}. The folder's
+/// name is part of the connection's, as in "claude-cli-work". Without a home, the CLI uses its usual sign-in, or the
+/// folder its variable names when the app was started with it set.
 /// </param>
 public sealed record CliSettings(string? CliPath = null, string? Model = null, string? Effort = null,
     int? ReservePercent = null, bool? AllowPayAsYouGo = null, decimal? MonthlyBudget = null, Price? Price = null,

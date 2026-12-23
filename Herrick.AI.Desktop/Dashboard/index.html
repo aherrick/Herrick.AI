@@ -286,7 +286,9 @@ function renderConnections(data, colors) {
       el('div', { class: 'head' },
         el('span', { class: 'key rect', style: `background:${colors.get(c.id).color}` }),
         el('strong', {}, c.id),
-        el('span', { class: 'muted' }, c.model + (c.payAsYouGo ? ' · pay-as-you-go' : '')
+        // An account with a home goes by its folder's name, which is in the id.
+        el('span', { class: 'muted' }, c.model + (c.mode === 'cli' && !c.home ? ' · default account' : '')
+          + (c.payAsYouGo ? ' · pay-as-you-go' : '')
           + (c.reservePercent > 0 ? ` · keeps ${c.reservePercent}% for you` : ''))),
       el('div', { class: 'status' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), text),
       c.monthlyBudget != null && budget(c),

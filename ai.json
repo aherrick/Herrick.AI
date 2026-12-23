@@ -49,7 +49,7 @@
     "cli": { "reservePercent": 25 }   // stops with 25% of a window left, which stays yours
     // "cli": [                       // or one for each Claude plan you have, tried in this order
     //   { "reservePercent": 25 },
-    //   { "home": "${USERPROFILE}\\.claude-2" }   // signed in once with CLAUDE_CONFIG_DIR set to this folder
+    //   { "home": "${USERPROFILE}\\.claude-accounts\\work" }   // signed in once with CLAUDE_CONFIG_DIR set to it
     // ]
     // "api": {
     //   "key": "${HERRICK_AI_CLAUDE_KEY}",

@@ -46,7 +46,7 @@ public class AccountTests : OfflineTest
     [Fact]
     public async Task ASecondClaudePlanAnswersWhenTheFirstCant()
     {
-        var second = Path.Combine(Folder, "claude-2");
+        var second = Path.Combine(Folder, "claude-accounts", "backup");
         var exe = JsonSerializer.Serialize(FakeCli.Exe);
         var answer = await new HerrickAI(Settings.Parse($$"""
             {
@@ -56,9 +56,21 @@ public class AccountTests : OfflineTest
               ] }
             }
             """)).QueryAsync("hello");
-        Assert.True(answer is { Text: "ok", Provider: "claude", Route: { Id: "claude-cli-2", Account: 2 } } &&
-            answer.Attempts is [{ Id: "claude-cli", Status: "Claude CLI error" }, { Id: "claude-cli-2", Status: "ok" }] &&
+        Assert.True(answer is { Text: "ok", Provider: "claude", Route.Id: "claude-cli-backup" } &&
+            answer.Attempts is [{ Id: "claude-cli", Status: "Claude CLI error" }, { Id: "claude-cli-backup", Status: "ok" }] &&
             Runs().Count(run => (string?)run["claude"] == second) == 1,
-            "When the first plan fails, the second answers from its own folder, and each is its own connection");
+            "When the first plan fails, the second answers from its own folder, and goes by that folder's name");
+    }
+
+    [Fact]
+    public async Task AnAccountIsTheSameConnectionWhereverItsListed()
+    {
+        var backup = In(Path.Combine(Folder, "claude-accounts", "backup"));
+        var desktop = new HerrickAI(new() { Claude = new("test-model", "low", Cli: [new(FakeCli.Exe), backup]) });
+        var app = desktop.With(new() { Claude = new("test-model", "low", Cli: [backup]) });
+        await app.QueryAsync("hello");
+        Assert.True(await desktop.GetAvailabilityAsync() is
+                [{ Route.Id: "claude-cli", Limits: [] }, { Route.Id: "claude-cli-backup", Limits: [_, ..] }],
+            "What one app's answer says is left of an account is known to a client that lists it second");
     }
 }

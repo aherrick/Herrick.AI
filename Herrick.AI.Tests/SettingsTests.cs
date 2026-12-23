@@ -87,10 +87,24 @@ public class SettingsTests : OfflineTest
         Assert.True(attempts.Select(a => $"{a.Id} {a.Model}").SequenceEqual(["claude-cli a", "claude-cli-2 b", "ollama e",
                 "claude-api a", "claude-api-2 a", "openaiCompatible-api c", "openaiCompatible-api-2 d"]),
             "Each cli and api in a list is its own connection, numbered after the first, in file order");
-        Assert.True(seen[1] is { Provider: "claude", Account: 2, Home: "${SECOND_HOME}" } &&
-            seen[0] is { Account: 1, Home: null } &&
+        Assert.True(seen[1] is { Provider: "claude", Home: "${SECOND_HOME}" } && seen[0].Home == null &&
             settings.Claude?.Cli?.Count == 2,
             "A cli's home is kept for when it runs");
+    }
+
+    [Fact]
+    public async Task AClisHomeNamesIt()
+    {
+        const string Variable = "HERRICK_AI_TEST_HOME";
+        SetVariable(Variable, Path.Combine(Folder, "accounts", "work") + Path.DirectorySeparatorChar);
+        var attempts = await Skips(new(new Settings
+        {
+            Claude = new("a", Cli: [new(), new(Home: Var(Variable)), new(Home: Path.Combine(Folder, ".work")), new(),
+                new(Home: Var("HERRICK_AI_UNSET_HOME"))])
+        }));
+        Assert.True(attempts.Select(a => a.Id).SequenceEqual(
+                ["claude-cli", "claude-cli-work", "claude-cli-work-2", "claude-cli-2", "claude-cli-3"]),
+            "A cli goes by its home's folder, and a number tells apart those that would share a name");
     }
 
     [Fact]

@@ -52,7 +52,8 @@ static partial class OpenAIEndpoints
             }
             var result = await client.QueryAsync(chat.Prompt, ct);
             var text = chat.Json ? JsonOrText(result) : result.Text;
-            context.Response.Headers["x-herrick-connection"] = result.Route.Id;
+            // A folder's name can hold characters a header can't.
+            context.Response.Headers["x-herrick-connection"] = Uri.EscapeDataString(result.Route.Id);
             if (!chat.Stream)
             {
                 return Results.Json(Completion(result, text));
@@ -179,7 +180,7 @@ static partial class OpenAIEndpoints
     // its status, tokens and cost.
     static object Herrick(Result result) => new
     {
-        connection = result.Route.Id, account = result.Route.Account, model = result.Route.Model, attempts = result.Attempts
+        connection = result.Route.Id, model = result.Route.Model, attempts = result.Attempts
     };
 
     // The answer as it is written. Nothing is sent before its first piece, so a prompt no connection can answer still

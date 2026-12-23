@@ -106,18 +106,18 @@ public class DesktopClientTests : OfflineTest
     }
 
     [Fact]
-    public async Task AnAnswerFromASecondPlanKeepsItsNumber()
+    public async Task AnAnswerSaysWhichAccountGaveIt()
     {
         using var http = new HttpClient(new Stub((_, _) => Json(HttpStatusCode.OK, new
         {
             id = "chatcmpl-r1", @object = "chat.completion", created = 0, model = "m",
             choices = new[] { new { index = 0, message = new { role = "assistant", content = "hello" }, finish_reason = "stop" } },
-            herrick = new { connection = "claude-cli-2", account = 2, model = "m",
-                attempts = new[] { new Attempt("r1", "claude-cli-2", "ok", Provider: "claude", Mode: "cli", Model: "m") } }
+            herrick = new { connection = "claude-cli-work", model = "m",
+                attempts = new[] { new Attempt("r1", "claude-cli-work", "ok", Provider: "claude", Mode: "cli", Model: "m") } }
         })));
         var answer = await new HerrickDesktop("my-app", http: http).QueryAsync("hello");
-        Assert.True(answer.Route is { Id: "claude-cli-2", Account: 2, Provider: "claude" },
-            "The connection that answered keeps its number, and its provider");
+        Assert.True(answer.Route is { Id: "claude-cli-work", Provider: "claude" },
+            "The connection that answered keeps the name the Desktop gives it, and its provider");
     }
 
     [Fact]
@@ -129,12 +129,12 @@ public class DesktopClientTests : OfflineTest
             asked.Add($"{req.Method} {req.RequestUri!.PathAndQuery}");
             return Json(HttpStatusCode.OK, new[]
             {
-                new { id = "claude-cli", account = (int?)null, provider = "claude", mode = "cli", model = "claude-opus-5-5", effort = (string?)"medium",
+                new { id = "claude-cli", provider = "claude", mode = "cli", model = "claude-opus-5-5", effort = (string?)"medium",
                     payAsYouGo = false, allowPayAsYouGo = false, reservePercent = 25, price = (Price?)null,
                     status = "reserve reached", retryAt = (DateTimeOffset?)Reset, checkedAt = (DateTimeOffset?)Reset,
                     limits = new[] { new Limit("5-hour", 20, LimitUnit.Percent, Reset) }, monthlyBudget = (decimal?)null,
                     spentThisMonth = 0m, budgetResetsOn = (int?)null, budgetResetsAt = (DateTimeOffset?)null },
-                new { id = "azureFoundry-api-2", account = (int?)2, provider = "azureFoundry", mode = "api", model = "gpt-6.1-sol", effort = (string?)null,
+                new { id = "azureFoundry-api-2", provider = "azureFoundry", mode = "api", model = "gpt-6.1-sol", effort = (string?)null,
                     payAsYouGo = true, allowPayAsYouGo = true, reservePercent = 0, price = (Price?)new Price(2, 10, 0.1m),
                     status = "available", retryAt = (DateTimeOffset?)null, checkedAt = (DateTimeOffset?)null,
                     limits = Array.Empty<Limit>(), monthlyBudget = (decimal?)149.80m, spentThisMonth = 12.5m,
@@ -145,7 +145,7 @@ public class DesktopClientTests : OfflineTest
         Assert.True(asked.SequenceEqual(["GET /api/connections?refresh=true"]) && connections is
             [{ Route: { Id: "claude-cli", ReservePercent: 25, Effort: "medium" }, Status: "reserve reached",
                 IsAvailable: false, SpentThisMonth: null, Limits: [{ Remaining: 20 }] },
-             { Route: { Id: "azureFoundry-api-2", Account: 2, Provider: "azureFoundry", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m,
+             { Route: { Id: "azureFoundry-api-2", Provider: "azureFoundry", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m,
                 BudgetResetsOn: 14, Price.Input: 2 }, IsAvailable: true, SpentThisMonth: 12.5m }] &&
             connections[0].RetryAt == Reset && connections[0] is { BudgetResetsAt: null, Route.BudgetResetsOn: 1 } &&
             connections[1].BudgetResetsAt == Reset,

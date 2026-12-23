@@ -53,10 +53,12 @@ ChatGPT needs that folder too: `"chatgpt": { "model": "chatgpt", "extension": "C
 Make `cli` a list, one for each plan, and give each one after the first a `home`, the folder its sign-in is in:
 
 ```jsonc
-"claude": { "model": "claude-opus-5-5", "cli": [{}, { "home": "${USERPROFILE}\\.claude-2" }] }
+"claude": { "model": "claude-opus-5-5", "cli": [{}, { "home": "${USERPROFILE}\\.claude-accounts\\work" }] }
 ```
 
-Sign in there once: `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-2"; claude auth login`. Codex uses `CODEX_HOME`, Grok `GROK_HOME` and Copilot `COPILOT_HOME`. A `cli` with no `home` uses the usual sign-in, or the folder that variable names where your app starts. Gemini has one sign-in per computer. An `api` can be a list of keys too.
+Sign in there once: `$env:CLAUDE_CONFIG_DIR = "$HOME\.claude-accounts\work"; claude auth login`. Codex uses `CODEX_HOME`, Grok `GROK_HOME` and Copilot `COPILOT_HOME`. A `cli` with no `home` uses the usual sign-in, or the folder that variable names where your app starts. Gemini has one sign-in per computer. An `api` can be a list of keys too.
+
+An account goes by its folder: this one is `claude-cli-work` on the dashboard and in results, and the one with no `home` is `claude-cli`.
 
 ## How it chooses
 

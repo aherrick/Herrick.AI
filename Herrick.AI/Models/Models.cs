@@ -23,16 +23,11 @@ public sealed record Route(string Provider, string Mode, string Model, string? E
     decimal? MonthlyBudget = null, int ReservePercent = 0, int BudgetResetsOn = 1)
 {
     /// <summary>
-    /// Which of the provider's clis or apis it is, counted from 1 in the order the settings list them: 2 for a second
-    /// Claude plan.
+    /// The provider and mode, such as "claude-cli", and for a CLI with a <see cref="Home"/>, that folder's name, as in
+    /// "claude-cli-work". A number tells apart those that would share a name, as in "claude-api-2" for a second key.
+    /// Just the provider for a local model, such as "ollama".
     /// </summary>
-    public int Account { get; init; } = 1;
-
-    /// <summary>
-    /// The provider and mode, such as "claude-cli", and the account after the first, as in "claude-cli-2". Just the
-    /// provider for a local model, such as "ollama".
-    /// </summary>
-    public string Id => Mode == "local" ? Provider : Account > 1 ? $"{Provider}-{Mode}-{Account}" : $"{Provider}-{Mode}";
+    public string Id { get => field ?? (Mode == "local" ? Provider : $"{Provider}-{Mode}"); init; }
 
     /// <summary>
     /// The folder a CLI keeps its sign-in in, for another plan than the usual one, or null for the usual one. For

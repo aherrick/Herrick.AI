@@ -74,7 +74,7 @@ public sealed class HerrickDesktop : HerrickClient
             return [.. connections.Select(c => new Availability(
                 new Route(c.Provider, c.Mode, c.Model, c.Effort, c.AllowPayAsYouGo, Price: c.Price,
                     MonthlyBudget: c.MonthlyBudget, ReservePercent: c.ReservePercent, BudgetResetsOn: c.BudgetResetsOn ?? 1)
-                    { Account = c.Account ?? 1 },
+                    { Id = c.Id },
                 c.Status, c.RetryAt, c.Limits ?? [], c.CheckedAt, c.MonthlyBudget == null ? null : c.SpentThisMonth,
                 c.MonthlyBudget == null ? null : c.BudgetResetsAt))];
         }
@@ -88,10 +88,10 @@ public sealed class HerrickDesktop : HerrickClient
     }
 
     // One connection as /api/connections reports it.
-    sealed record Reading(string Provider, string Mode, string Model, string? Effort, bool AllowPayAsYouGo,
+    sealed record Reading(string Id, string Provider, string Mode, string Model, string? Effort, bool AllowPayAsYouGo,
         int ReservePercent, Price? Price, decimal? MonthlyBudget, string Status, DateTimeOffset? RetryAt,
         DateTimeOffset? CheckedAt, IReadOnlyList<Limit>? Limits, decimal? SpentThisMonth, int? BudgetResetsOn,
-        DateTimeOffset? BudgetResetsAt, int? Account = null);
+        DateTimeOffset? BudgetResetsAt);
 
     // With a stream, the Desktop sends the answer as it is written.
     private protected override async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, Action<string>? stream,
@@ -160,7 +160,7 @@ public sealed class HerrickDesktop : HerrickClient
     {
         var last = attempts[^1];
         var route = new Route(last.Provider ?? "", last.Mode ?? "", (string?)herrick["model"] ?? last.Model ?? "", last.Effort)
-            { Account = (int?)herrick["account"] ?? 1 };
+            { Id = last.Id };
         return new Result(text, route, model ?? last.Model ?? route.Model, attempts, _ => { });
     }
 
