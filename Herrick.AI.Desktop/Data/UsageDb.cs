@@ -5,7 +5,8 @@ namespace Herrick.AI.Desktop.Data;
 
 /// <summary>
 /// Usage history in one SQLite file: a row for every attempt, with the app that asked, and for every allowance
-/// reading. Prompts, images and answers are never stored. Times are UTC, in ISO 8601.
+/// reading. Also the coding sessions you're done with. Prompts, images and answers are never stored. Times are UTC, in
+/// ISO 8601.
 /// </summary>
 sealed class UsageDb
 {
@@ -37,6 +38,9 @@ sealed class UsageDb
             resets_at TEXT,
             PRIMARY KEY (connection, name, checked_at)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS limits_checked_at ON limits (checked_at);
+        CREATE TABLE IF NOT EXISTS done_sessions (
+            id TEXT NOT NULL PRIMARY KEY,
+            at TEXT NOT NULL) WITHOUT ROWID;
         """;
 
     public sealed record ConnectionUsage(string Connection, long Answers, long Failures, long Skips, long? InputTokens,
@@ -119,6 +123,13 @@ sealed class UsageDb
                         ("$resets", limit.ResetsAt is { } resets ? Time(resets) : null));
         transaction.Commit();
     });
+
+    public void SaveDone(string session) => Save(db => Run(db, "INSERT OR REPLACE INTO done_sessions VALUES ($id, $at)",
+        ("$id", session), ("$at", Time(DateTimeOffset.UtcNow))));
+
+    /// <summary>The coding sessions you're done with, and since when.</summary>
+    public Dictionary<string, DateTimeOffset> DoneSessions() => Query("SELECT id, at FROM done_sessions",
+        row => KeyValuePair.Create(row.GetString(0), row.GetDateTimeOffset(1))).ToDictionary();
 
     public IReadOnlyList<ConnectionUsage> Usage(DateTimeOffset since) => Query("""
         SELECT connection, SUM(status = 'ok'), SUM(status <> 'ok' AND NOT skipped), SUM(skipped), SUM(input_tokens),
