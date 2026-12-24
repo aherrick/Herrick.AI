@@ -187,13 +187,15 @@
 const $ = id => document.getElementById(id);
 const SLOTS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
 const NS = 'http://www.w3.org/2000/svg';
+const HOUR = 36e5;
 // The Sessions view's groups by time: the hours since a session was last active, and what that is called.
 const AGES = [[1, 'Past hour'], [6, '1 to 6 hours ago'], [12, '6 to 12 hours ago'], [24, '12 to 24 hours ago'],
   [168, '1 to 7 days ago'], [Infinity, 'Over 7 days ago']];
 // Every folder starts collapsed, and so do the groups of sessions over a day old.
 const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: localStorage.getItem('herrick-days') ?? '7',
   group: localStorage.getItem('herrick-group') ?? 'folder', data: null, sessions: null,
-  expanded: new Set(AGES.filter(([hours]) => hours <= 24).map(([, name]) => name)), opening: null, problem: null };
+  expanded: new Set(AGES.filter(([hours]) => hours <= 24).map(([, name]) => name)),
+  done: new Set(JSON.parse(localStorage.getItem('herrick-done') ?? '[]')), opening: null, problem: null };
 
 // ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
 
@@ -650,19 +652,28 @@ function renderSessions() {
   const { sessions, unreadable, restartedAt } = state.sessions;
   $('error').hidden = !state.problem;
   $('error').textContent = state.problem ?? '';
-  // For a day after a restart, whatever was in use in the 12 hours before it and hasn't been opened since comes first.
-  const restarted = new Date(restartedAt), hour = 36e5;
-  const left = Date.now() - restarted > 24 * hour ? [] : sessions.filter(s => !s.isOpen
-    && new Date(s.lastActive) < restarted && restarted - new Date(s.lastActive) < 12 * hour);
+  const left = sessions.filter(isLeft);
   $('left').replaceChildren(...(left.length ? [el('h2', {}, `Not picked up since the restart at ${when(restartedAt)}`),
     el('section', { class: 'card' }, ...left.map(s => session(s, true, s.folder)))] : []));
   const groups = Map.groupBy(sessions.filter(s => !left.includes(s)), s => state.group === 'time'
-    ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * hour)[1] : s.folder.toLowerCase());
+    ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : s.folder.toLowerCase());
   $('groups').replaceChildren(
     ...[...groups].map(([key, list]) => groupCard(key, list)),
     ...(sessions.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]),
     ...(unreadable ? [el('p', { class: 'muted small' },
       `Transcripts that could not be read, so their sessions are missing here: ${count(unreadable)}.`)] : []));
+}
+
+// For a day after a restart, whatever was in use in the 12 hours before it comes first, until it's opened or done with.
+function isLeft(s) {
+  const restarted = new Date(state.sessions.restartedAt), before = restarted - new Date(s.lastActive);
+  return !s.isOpen && before > 0 && before < 12 * HOUR && Date.now() - restarted < 24 * HOUR && !state.done.has(s.id + s.lastActive);
+}
+
+// Only as it is now: one that is gone on with and then closed by another restart is listed again.
+function finish(s) {
+  state.done.add(s.id + s.lastActive);
+  localStorage.setItem('herrick-done', JSON.stringify([...state.done]));
 }
 
 // A folder's sessions, or those of a stretch of time. It can be collapsed, so its row says what is open in it.
@@ -688,11 +699,13 @@ function session(s, full, folder) {
   const button = el('button', { type: 'button', ...(state.opening && { disabled: '' }) },
     state.opening === s.id ? 'Opening…' : 'Open');
   button.addEventListener('click', () => openSession(s));
+  const done = el('button', { type: 'button', title: 'Take it off this list. It stays under Sessions below.' }, 'Done');
+  done.addEventListener('click', () => { finish(s); renderSessions(); });
   const about = [text, s.tool + (s.account ? ` ${s.account}` : ''), s.model, folder, s.workingIn && `working in ${s.workingIn}`];
   return el('article', { class: 'session' },
     el('div', { class: 'head' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
       el('strong', { class: 'title' }, s.title ?? 'Untitled'),
-      el('span', { class: 'muted small' }, when(s.lastActive)), button),
+      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' }, button, isLeft(s) && done)),
     el('p', { class: 'muted small' }, about.filter(Boolean).join(' · ')),
     full && s.asked && s.asked !== s.title && el('p', {}, el('span', { class: 'muted' }, 'You: '), s.asked),
     full && s.answer && el('p', {}, el('span', { class: 'muted' }, `${s.tool}: `), s.answer));
@@ -705,6 +718,8 @@ async function openSession(s) {
   try {
     const response = await fetch(`/api/sessions/${encodeURIComponent(s.id)}/open`, { method: 'POST' });
     if (!response.ok) state.problem = (await response.json()).error.message;
+    // Copilot and Codex don't record that a session was opened.
+    else if (isLeft(s)) finish(s);
   } catch (error) {
     state.problem = `Could not open the session: ${error.message}`;
   }
