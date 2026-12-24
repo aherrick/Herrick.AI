@@ -6,7 +6,7 @@ namespace Herrick.AI.Tests;
 /// </summary>
 public class CopilotTests : OfflineTest
 {
-    // Copilot's own home is a folder of the test's, signed out, and no variable signs it in.
+    // Copilot's own home and the GitHub CLI's are folders of the test's, signed out, and no variable signs it in.
     public CopilotTests()
     {
         foreach (var name in new[] { "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN" })
@@ -14,6 +14,7 @@ public class CopilotTests : OfflineTest
             SetVariable(name, null);
         }
         SetVariable("COPILOT_HOME", Path.Combine(Folder, "copilot"));
+        SetVariable("GH_CONFIG_DIR", Path.Combine(Folder, "gh"));
     }
 
     // Signs in to Copilot in its own home, or in another, and returns that home.
@@ -68,6 +69,21 @@ public class CopilotTests : OfflineTest
         var answer = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: [second]) }).QueryAsync("Say hello.");
         Assert.True(answer.Text == "Hello",
             "Copilot signs in with the account in its home, though your own Copilot isn't signed in");
+    }
+
+    [Fact]
+    public async Task CopilotUsesTheGitHubCliSignIn()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Folder, "gh")).FullName;
+        File.WriteAllText(Path.Combine(folder, "hosts.yml"), "github.com:\n    user: someone\n");
+        var answer = await new HerrickAI(new() { Copilot = Cli() }).QueryAsync("Say hello.");
+        Assert.True(answer.Text == "Hello", "Copilot without a sign-in of its own uses the GitHub CLI's");
+
+        var second = new CliSettings(FakeCli.Exe, Home: Path.Combine(Folder, "copilot-2"));
+        var failed = await Assert.ThrowsAsync<UnavailableException>(() => new HerrickAI(new()
+            { Copilot = new("test-model", "low", Cli: [second]), FetchQuota = false }).QueryAsync("Say hello."));
+        Assert.True(failed.Attempts is [{ Status: "Copilot login required" }],
+            "Another account's home isn't signed in with the GitHub CLI's account");
     }
 
     [Fact]

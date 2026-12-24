@@ -143,15 +143,17 @@ static class FakeCli
     }
 
     /// <summary>
-    /// Copilot is started in a home of its own inside its scratch folder, holding a copy of the sign-in, with memories
-    /// and plugins off. Nonzero when it isn't.
+    /// Copilot is started in a home of its own inside its scratch folder, holding a copy of the sign-in unless it's the
+    /// GitHub CLI's, with memories and plugins off. Nonzero when it isn't.
     /// </summary>
     static int CopilotHome()
     {
         var home = Environment.GetEnvironmentVariable("COPILOT_HOME");
         if (home == null || !home.StartsWith(Environment.CurrentDirectory, StringComparison.OrdinalIgnoreCase)) return 22;
         var config = Path.Combine(home, "config.json");
-        if (!File.Exists(config) || !File.ReadAllText(config).Contains("loggedInUsers")) return 23;
+        var signedIn = File.Exists(config) ? File.ReadAllText(config).Contains("loggedInUsers")
+            : File.Exists(Path.Combine(Environment.GetEnvironmentVariable("GH_CONFIG_DIR") ?? "", "hosts.yml"));
+        if (!signedIn) return 23;
         if (File.ReadAllText(Path.Combine(home, "settings.json")) != """{"memory":false}""" ||
             Environment.GetEnvironmentVariable("COPILOT_PLUGIN_DIR_ONLY") != "true" ||
             Environment.GetEnvironmentVariable("COPILOT_AUTO_UPDATE") != "false") return 24;

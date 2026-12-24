@@ -65,12 +65,27 @@ internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".copilot"));
         var record = Path.Combine(mine, "config.json");
         var signedIn = File.Exists(record) && File.ReadAllText(record).Contains("loggedInUsers", StringComparison.Ordinal);
-        if (!signedIn && Tokens.All(name => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))))
+        if (!signedIn && !(Home == null && GitHubCliSignedIn()) &&
+            Tokens.All(name => string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name))))
+        {
             throw new Miss("Copilot login required", call.Later);
+        }
         var home = Directory.CreateDirectory(Path.Combine(call.Folder, "copilot-home")).FullName;
         if (signedIn) File.Copy(record, Path.Combine(home, "config.json"));
         File.WriteAllText(Path.Combine(home, "settings.json"), """{"memory":false}""");
         return new() { ["COPILOT_HOME"] = home, ["COPILOT_AUTO_UPDATE"] = "false", ["COPILOT_PLUGIN_DIR_ONLY"] = "true" };
+    }
+
+    // Without a sign-in of its own, Copilot uses the GitHub CLI's, which lists its accounts in hosts.yml. That's your
+    // own account, so a home, which is for another account, still needs its own sign-in.
+    static bool GitHubCliSignedIn()
+    {
+        var folder = Environment.GetEnvironmentVariable("GH_CONFIG_DIR") is { Length: > 0 } set ? set
+            : OperatingSystem.IsWindows()
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "GitHub CLI")
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "gh");
+        var hosts = Path.Combine(folder, "hosts.yml");
+        return File.Exists(hosts) && File.ReadAllText(hosts).Contains("github.com", StringComparison.Ordinal);
     }
 
     /// <summary>One message from the headless server: headers, a blank line, then Content-Length bytes of JSON.</summary>

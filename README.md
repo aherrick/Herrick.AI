@@ -37,7 +37,7 @@ Gemini answers first. If it fails or runs out, Ollama answers. Create one client
 | `grok` | Grok Build, or the xAI API | `winget install xAI.GrokBuild`, then `grok login` |
 | `openai` | Codex, or the OpenAI API | `winget install OpenAI.Codex`, then `codex login` |
 | `claude` | Claude Code, or the Claude API | `winget install Anthropic.ClaudeCode`, then `claude auth login` |
-| `copilot` | Copilot CLI | `winget install GitHub.Copilot`, then `copilot login` |
+| `copilot` | Copilot CLI | `winget install GitHub.Copilot`, then `copilot login` or `gh auth login` |
 | `chatgpt` | chatgpt.com in your own Edge, through the [EdgeChat](https://github.com/aherrick/Herrick.AI/tree/main/EdgeChat) extension | Sign in at chatgpt.com in Edge, and load the `EdgeChat` folder unpacked |
 | `azureFoundry` | Your Azure AI Foundry deployment | An API key and endpoint |
 | `openaiCompatible` | Any API that works like OpenAI's, such as OpenRouter, DeepSeek, Groq or Mistral | An API key and its base URL |
