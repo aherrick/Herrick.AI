@@ -1,0 +1,97 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+
+namespace Herrick.AI.Desktop.Services;
+
+/// <summary>A plan that a coding agent on this PC is signed in to, and what's left of it.</summary>
+/// <param name="Tool">"Claude", "Codex" or "Copilot".</param>
+/// <param name="Account">The Claude account, or null for Codex and Copilot.</param>
+/// <param name="Limits">Empty when it isn't installed or signed in, or didn't answer.</param>
+sealed record Plan(string Tool, string? Account, IReadOnlyList<Limit> Limits);
+
+/// <summary>
+/// What's left on each plan that the coding sessions here use, whether or not an app sends prompts to it. The checks are
+/// free: none of them sends a prompt.
+/// </summary>
+sealed class Plans(DesktopOptions options)
+{
+    // Herrick.AI checks these two itself. A connection needs a model, though no prompt is ever sent to these.
+    readonly HerrickAI others = new(new Settings { OpenAI = new("none", Cli: [new()]), Copilot = new("none", Cli: [new()]) });
+    readonly SemaphoreSlim gate = new(1, 1);
+    IReadOnlyList<Plan> latest = [];
+    DateTimeOffset checkedAt;
+
+    /// <summary>The last reading. A new one is taken first when it's as old as the poll interval, or to refresh it.</summary>
+    public async Task<(IReadOnlyList<Plan> Plans, DateTimeOffset CheckedAt)> Read(bool refresh)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            if (refresh || DateTimeOffset.UtcNow - checkedAt >= options.PollInterval)
+            {
+                var claude = Task.WhenAll(ClaudeAccount.All().Select(Claude));
+                var rest = await others.GetAvailabilityAsync(refresh: true);
+                latest =
+                [
+                    .. await claude,
+                    .. rest.Select(c => new Plan(c.Route.Provider == "openai" ? "Codex" : "Copilot", null, c.Limits))
+                ];
+                checkedAt = DateTimeOffset.UtcNow;
+            }
+            return (latest, checkedAt);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    // Claude Code has no command for this, so it's asked the way its VS Code extension asks. That request is marked as
+    // experimental, so an update can change it.
+    async Task<Plan> Claude(ClaudeAccount account)
+    {
+        var start = new ProcessStartInfo("claude", ["-p", "--input-format", "stream-json", "--output-format", "stream-json",
+            "--verbose", "--no-session-persistence", "--strict-mcp-config", "--setting-sources", ""])
+        {
+            WorkingDirectory = options.Folder, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
+        };
+        start.Environment["CLAUDE_CONFIG_DIR"] = account.Home;
+        using var process = new Process { StartInfo = start };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var answer = "";
+        try
+        {
+            process.Start();
+            // It answers and exits once its input ends. Stopped before that, it would leave its lock files behind.
+            await process.StandardInput.WriteLineAsync(
+                """{"type":"control_request","request_id":"1","request":{"subtype":"get_usage","skip_behaviors":true}}""");
+            process.StandardInput.Close();
+            answer = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        // It isn't installed, or it stopped before it read the request.
+        catch (Exception e) when (e is Win32Exception or IOException)
+        {
+        }
+        var limits = answer.Split('\n').Select(line => Sessions.Parse(line)?["response"]?["response"]?["rate_limits"]?["limits"])
+            .OfType<JsonArray>().FirstOrDefault();
+        return new Plan("Claude", account.Name, [.. (limits ?? []).OfType<JsonNode>().Select(Window)]);
+    }
+
+    // Named as Herrick.AI names every plan's windows: 5-hour, 7-day, and 7-day opus for one model's week.
+    static Limit Window(JsonNode limit)
+    {
+        var name = (string?)limit["group"] switch
+        {
+            "session" => "5-hour",
+            "weekly" => "7-day",
+            var other => other ?? "plan"
+        };
+        return new((string?)limit["scope"]?["model"]?["display_name"] is { } model ? $"{name} {model.ToLowerInvariant()}" : name,
+            100 - ((double?)limit["percent"] ?? 0), LimitUnit.Percent, (DateTimeOffset?)limit["resets_at"]);
+    }
+}

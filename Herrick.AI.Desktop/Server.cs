@@ -43,6 +43,7 @@ static class Server
         builder.Services.AddSingleton<Poller>();
         builder.Services.AddHostedService(services => services.GetRequiredService<Poller>());
         builder.Services.AddSingleton<Updates>();
+        builder.Services.AddSingleton<Plans>();
 
         var app = builder.Build();
         // Pages open in the browser can send requests here too. Only the dashboard's own may.
@@ -55,6 +56,7 @@ static class Server
         });
         app.MapDashboard();
         app.MapPrompts();
+        app.MapSessions();
         return app;
     }
 }

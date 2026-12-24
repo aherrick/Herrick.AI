@@ -42,6 +42,14 @@
   .banner { margin: 16px 0 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--critical); }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
   .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
+  #plans { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  #plans .meters { margin-top: 12px; grid-template-columns: auto 1fr auto; }
+  #plans .reset { grid-column: 1 / 4; }
+  .folder { margin-bottom: 12px; }
+  .session { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--grid); }
+  .session:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+  .session .title { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
+  .session p { margin: 4px 0 0; overflow-wrap: anywhere; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
   .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
@@ -98,7 +106,13 @@
 </head>
 <body>
 <main id="app">
-  <h1>Herrick.AI</h1>
+  <div class="head">
+    <h1>Herrick.AI</h1>
+    <div class="range" role="group" aria-label="View">
+      <button type="button" data-view="usage">Usage</button>
+      <button type="button" data-view="sessions">Sessions</button>
+    </div>
+  </div>
   <div class="filters">
     <div class="range" role="group" aria-label="Period">
       <button type="button" data-days="1">24 hours</button>
@@ -110,6 +124,13 @@
   </div>
   <p class="banner" id="error" role="alert" hidden></p>
 
+  <div id="sessions" hidden>
+    <h2>Plan allowance left</h2>
+    <div class="cards" id="plans"></div>
+    <div id="folders"></div>
+  </div>
+
+  <div id="usage" hidden>
   <h2>Connections</h2>
   <p class="muted small lead">From each app's own settings, which it sends with every prompt.</p>
   <div class="cards" id="connections"></div>
@@ -140,6 +161,7 @@
     <h3 id="breakdown-title">By connection</h3>
     <div class="table-wrap" id="breakdown"></div>
   </section>
+  </div>
 
   <footer class="muted small">
     <span id="version">Herrick.AI</span> · <a href="https://github.com/aherrick/Herrick.AI" target="_blank" rel="noopener">GitHub</a>
@@ -152,7 +174,8 @@
 const $ = id => document.getElementById(id);
 const SLOTS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
 const NS = 'http://www.w3.org/2000/svg';
-const state = { days: Number(localStorage.getItem('herrick-days')) || 7, data: null };
+const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: Number(localStorage.getItem('herrick-days')) || 7,
+  data: null, sessions: null, opening: null, problem: null };
 
 // ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
 
@@ -575,6 +598,80 @@ function renderBreakdown(data, colors) {
     : el('p', { class: 'empty muted' }, 'No attempts in this period.'));
 }
 
+// ---- Sessions: what's left on each plan, then what every coding agent on this PC was doing, by folder. ----
+
+function renderPlans({ plans, checkedAt }) {
+  $('checked').textContent = `Allowances checked ${when(checkedAt)}`;
+  $('plans').replaceChildren(...plans.map(p => el('article', { class: 'card' },
+    el('div', { class: 'head' }, el('strong', {}, p.tool), el('span', { class: 'muted' }, p.account)),
+    p.limits.length
+      ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter))
+      : el('p', { class: 'muted small' }, 'No allowance reported. Check that it is installed and signed in.'))));
+}
+
+const SESSION_STATUS = {
+  'working': ['good', '▸', 'Working now'],
+  'waiting': ['warning', '!', 'Open, waiting for you'],
+  'replied': ['off', '✓', 'Closed after its reply'],
+  'cut off': ['warning', '!', 'Cut off partway through'],
+  'limit': ['warning', '!', "Stopped at its plan's limit"],
+  'stopped': ['off', '–', 'Stopped by you'],
+  'error': ['warning', '!', 'Stopped by an error']
+};
+
+function renderSessions() {
+  const { sessions, unreadable, restartedAt } = state.sessions;
+  $('error').hidden = !state.problem;
+  $('error').textContent = state.problem ?? '';
+  // For a day after a restart, whatever was in use in the 12 hours before it and hasn't been opened since comes first.
+  const restarted = new Date(restartedAt), hour = 36e5;
+  const left = Date.now() - restarted > 24 * hour ? [] : sessions.filter(s => !s.isOpen
+    && new Date(s.lastActive) < restarted && restarted - new Date(s.lastActive) < 12 * hour);
+  const folders = Map.groupBy(sessions.filter(s => !left.includes(s)), s => s.folder.toLowerCase());
+  $('folders').replaceChildren(
+    ...(left.length ? [el('h2', {}, `Not picked up since the restart at ${when(restartedAt)}`),
+      el('section', { class: 'card' }, ...left.map(s => session(s, true, s.folder)))] : []),
+    el('h2', {}, 'By folder'),
+    ...[...folders.values()].map(list => el('section', { class: 'card folder' },
+      el('div', { class: 'head' }, el('h3', {}, list[0].folder.split('\\').filter(Boolean).at(-1)),
+        el('span', { class: 'muted small' }, list[0].folder)),
+      ...list.map((s, i) => session(s, i === 0 || s.isOpen)))),
+    ...(sessions.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]),
+    ...(unreadable ? [el('p', { class: 'muted small' },
+      `Transcripts that could not be read, so their sessions are missing here: ${count(unreadable)}.`)] : []));
+}
+
+// In full with what was asked and how the last reply ended, or only what it is.
+function session(s, full, folder) {
+  const [kind, mark, text] = SESSION_STATUS[s.status];
+  // VS Code has no link to a Copilot session, so its folder is as close as a button gets.
+  const button = el('button', { type: 'button', ...(state.opening && { disabled: '' }) },
+    state.opening === s.id ? 'Opening…' : s.tool === 'Copilot' ? 'Open folder' : 'Open');
+  button.addEventListener('click', () => openSession(s));
+  const about = [text, s.tool + (s.account ? ` ${s.account}` : ''), s.model, folder, s.workingIn && `working in ${s.workingIn}`];
+  return el('article', { class: 'session' },
+    el('div', { class: 'head' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
+      el('strong', { class: 'title' }, s.title ?? 'Untitled'),
+      el('span', { class: 'muted small' }, when(s.lastActive)), button),
+    el('p', { class: 'muted small' }, about.filter(Boolean).join(' · ')),
+    full && s.asked && s.asked !== s.title && el('p', {}, el('span', { class: 'muted' }, 'You: '), s.asked),
+    full && s.answer && el('p', {}, el('span', { class: 'muted' }, `${s.tool}: `), s.answer));
+}
+
+async function openSession(s) {
+  // One at a time, as VS Code gives a link to whichever window was last in front.
+  Object.assign(state, { opening: s.id, problem: null });
+  renderSessions();
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(s.id)}/open`, { method: 'POST' });
+    if (!response.ok) state.problem = (await response.json()).error.message;
+  } catch (error) {
+    state.problem = `Could not open the session: ${error.message}`;
+  }
+  state.opening = null;
+  renderSessions();
+}
+
 // ---- Page ----
 
 function render() {
@@ -585,8 +682,6 @@ function render() {
   $('error').hidden = !data.error;
   $('error').textContent = data.error ?? '';
   $('usage-title').textContent = `Usage, last ${data.days === 1 ? '24 hours' : `${data.days} days`}`;
-  for (const button of document.querySelectorAll('[data-days]'))
-    button.setAttribute('aria-pressed', String(Number(button.dataset.days) === state.days));
   renderConnections(data, colors);
   renderTiles(data);
   renderApps(data);
@@ -595,14 +690,30 @@ function render() {
   renderBreakdown(data, colors);
 }
 
+async function get(url) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
 async function load() {
   // Keep the last render on screen, dimmed, while new data loads.
   $('app').classList.add('loading');
+  const { view, days } = state;
+  for (const id of ['usage', 'sessions']) $(id).hidden = id !== view;
+  for (const button of document.querySelectorAll('[data-view]'))
+    button.setAttribute('aria-pressed', String(button.dataset.view === view));
+  for (const button of document.querySelectorAll('[data-days]'))
+    button.setAttribute('aria-pressed', String(Number(button.dataset.days) === days));
   try {
-    const response = await fetch(`/api/dashboard?days=${state.days}`);
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    state.data = await response.json();
-    render();
+    if (view === 'sessions') {
+      loadPlans();
+      state.sessions = await get(`/api/sessions?days=${days}`);
+      if (state.view === view) renderSessions();
+    } else {
+      state.data = await get(`/api/dashboard?days=${days}`);
+      if (state.view === view) render();
+    }
   } catch (error) {
     $('error').hidden = false;
     $('error').textContent = `Could not load the dashboard: ${error.message}`;
@@ -611,6 +722,24 @@ async function load() {
   }
 }
 
+// The plans' CLIs take a few seconds to answer, so the sessions don't wait for them. They aren't started for a page that
+// nobody is looking at.
+async function loadPlans(refresh = false) {
+  if (document.hidden) return;
+  try {
+    const data = await get(`/api/plans?refresh=${refresh}`);
+    if (state.view === 'sessions') renderPlans(data);
+  } catch (error) {
+    $('plans').replaceChildren(el('p', { class: 'muted' }, `Could not check the plans: ${error.message}`));
+  }
+}
+
+for (const button of document.querySelectorAll('[data-view]'))
+  button.addEventListener('click', () => {
+    state.view = button.dataset.view;
+    localStorage.setItem('herrick-view', state.view);
+    load();
+  });
 for (const button of document.querySelectorAll('[data-days]'))
   button.addEventListener('click', () => {
     state.days = Number(button.dataset.days);
@@ -621,7 +750,7 @@ $('check').addEventListener('click', async () => {
   const button = $('check');
   button.disabled = true;
   button.textContent = 'Checking…';
-  try { await fetch('/api/check', { method: 'POST' }); }
+  try { await (state.view === 'sessions' ? loadPlans(true) : fetch('/api/check', { method: 'POST' })); }
   finally {
     button.disabled = false;
     button.textContent = 'Check allowances now';
@@ -629,8 +758,9 @@ $('check').addEventListener('click', async () => {
   load();
 });
 let resizing;
-addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => state.data && render(), 150); });
+addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => state.view === 'usage' && state.data && render(), 150); });
 setInterval(load, 60000);
+document.addEventListener('visibilitychange', () => !document.hidden && state.view === 'sessions' && load());
 load();
 </script>
 </body>
