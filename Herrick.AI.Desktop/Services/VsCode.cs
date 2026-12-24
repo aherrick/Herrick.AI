@@ -24,20 +24,27 @@ static class VsCode
         {
             return $"{session.Folder} isn't there any more.";
         }
-        if (Installed() is not (var scheme, var exe, var windows))
+        if (Installed() is not (var scheme, var exe, var user))
         {
             return "VS Code isn't installed.";
         }
         Run(exe, session.Folder);
-        // VS Code has no link to a Copilot session. Copilot's own list in that window is the way from here.
-        if (session.Tool == "Copilot")
-        {
-            return null;
-        }
-        // VS Code gives a link to the window that was last in front, so the folder's window has to be up first.
+        // VS Code gives a link to the window that was last in front, and a new window goes back to the tab it last showed,
+        // so the folder's window has to be up first.
         if (!await Until(() => HasWindow(session.Folder), seconds: 30))
         {
             return $"VS Code is still opening {session.Folder}. Try again once it's up.";
+        }
+        if (session.Tool == "Copilot")
+        {
+            if (CopilotChat(user, session.Id) is not { } chat)
+            {
+                return "VS Code doesn't have this Copilot chat, so only its folder was opened.";
+            }
+            // This link finds the folder's window by itself. Should that be gone by now, _blank makes VS Code open a new one
+            // rather than replace the folder in another window.
+            Follow($"file/{new Uri(session.Folder).AbsolutePath}?windowId=_blank&session={Uri.EscapeDataString(chat)}");
+            return null;
         }
         if (session.Tool == "Codex")
         {
@@ -45,12 +52,12 @@ static class VsCode
             return null;
         }
         // An open session keeps the account it was opened with, whichever one its window uses by now.
-        if (!session.IsOpen && AccountIn(windows, session.Folder) != session.Account)
+        if (!session.IsOpen && AccountIn(user, session.Folder) != session.Account)
         {
             // The switcher asks in VS Code before it switches, as any web page could send it this link.
             Follow($"{Switcher}/switch?account=" +
                 Uri.EscapeDataString(session.Account is null or ClaudeAccount.Default ? SwitcherDefault : session.Account));
-            if (!await Until(() => AccountIn(windows, session.Folder) == session.Account, seconds: 90))
+            if (!await Until(() => AccountIn(user, session.Folder) == session.Account, seconds: 90))
             {
                 return $"The session belongs to the Claude account {session.Account}, and its window still uses another, so " +
                     "it wasn't opened. Try again, and choose Continue when VS Code asks to switch.";
@@ -64,15 +71,15 @@ static class VsCode
         void Follow(string link) => Run(exe, "--open-url", "--", $"{scheme}://{link}");
     }
 
-    // The scheme of VS Code's links, its exe, and where it keeps the state of its windows.
-    static (string Scheme, string Exe, string Windows)? Installed()
+    // The scheme of VS Code's links, its exe, and its user folder, where it keeps its state.
+    static (string Scheme, string Exe, string User)? Installed()
     {
         foreach (var (scheme, folder) in new[] { ("vscode-insiders", "Code - Insiders"), ("vscode", "Code") })
         {
             // What Windows runs for a link: "C:\...\Code.exe" --open-url -- "%1"
             if (Registry.GetValue($@"HKEY_CLASSES_ROOT\{scheme}\shell\open\command", "", null) is string command)
             {
-                return (scheme, command.Split('"')[1], Path.Combine(AppData, folder, "User", "workspaceStorage"));
+                return (scheme, command.Split('"')[1], Path.Combine(AppData, folder, "User"));
             }
         }
         return null;
@@ -99,28 +106,47 @@ static class VsCode
             folders.Any(open => Sessions.IsSameFolder((string?)open, folder)));
 
     // The Claude account that a folder's window uses: the one chosen in the switcher, or else the usual one.
-    static string AccountIn(string windows, string folder)
+    static string AccountIn(string user, string folder)
     {
         // A folder that was deleted and made again has a state for each time. The current one is in use.
-        var state = new DirectoryInfo(windows)
+        var state = new DirectoryInfo(Path.Combine(user, "workspaceStorage"))
             .EnumerateFiles("state.vscdb", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 1 })
             .Where(file => (string?)Sessions.ReadJson(Path.Combine(file.DirectoryName ?? "", "workspace.json"))?["folder"]
                 is { } uri && uri.StartsWith("file:///", StringComparison.Ordinal) &&
                 Sessions.IsSameFolder(Uri.UnescapeDataString(uri["file:///".Length..]).Replace('/', '\\'), folder))
             .MaxBy(file => file.LastWriteTimeUtc);
-        if (state == null)
+        return state != null && Query(state.FullName, "SELECT value FROM ItemTable WHERE key = $value", Switcher) is { } saved &&
+            (string?)Sessions.Parse(saved)?["selectedAccount"] is { } chosen && chosen != SwitcherDefault
+                ? chosen : ClaudeAccount.Default;
+    }
+
+    // VS Code gives each Copilot chat an id of its own, and keeps the one that Copilot's transcript has along with it.
+    static string? CopilotChat(string user, string id)
+    {
+        try
         {
-            return ClaudeAccount.Default;
+            return Query(Path.Combine(user, "globalStorage", "agent-host.db"), """
+                SELECT 'agent-host-' || owner_session_uri FROM chats_v2
+                WHERE json_extract(provider_data, '$.sdkSessionId') = $value AND tombstoned = 0
+                """, id);
         }
-        // Not pooled, so that the file is let go at once.
-        using var db = new SqliteConnection($"Data Source={state.FullName};Mode=ReadOnly;Pooling=False");
+        // This VS Code doesn't have the file, or keeps something else in it.
+        catch (SqliteException)
+        {
+            return null;
+        }
+    }
+
+    // The first value that a query finds in one of VS Code's databases. Not pooled, so that the file is let go at once.
+    static string? Query(string path, string sql, string value)
+    {
+        using var db = new SqliteConnection($"Data Source={path};Mode=ReadOnly;Pooling=False");
         db.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT value FROM ItemTable WHERE key = $switcher";
-        command.Parameters.AddWithValue("$switcher", Switcher);
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$value", value);
         using var row = command.ExecuteReader();
-        return row.Read() && (string?)Sessions.Parse(row.GetString(0))?["selectedAccount"] is { } chosen &&
-            chosen != SwitcherDefault ? chosen : ClaudeAccount.Default;
+        return row.Read() ? row.GetString(0) : null;
     }
 
     static async Task<bool> Until(Func<bool> condition, int seconds)

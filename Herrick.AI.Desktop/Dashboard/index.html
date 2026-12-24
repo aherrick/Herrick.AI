@@ -644,9 +644,8 @@ function renderSessions() {
 // In full with what was asked and how the last reply ended, or only what it is.
 function session(s, full, folder) {
   const [kind, mark, text] = SESSION_STATUS[s.status];
-  // VS Code has no link to a Copilot session, so its folder is as close as a button gets.
   const button = el('button', { type: 'button', ...(state.opening && { disabled: '' }) },
-    state.opening === s.id ? 'Opening…' : s.tool === 'Copilot' ? 'Open folder' : 'Open');
+    state.opening === s.id ? 'Opening…' : 'Open');
   button.addEventListener('click', () => openSession(s));
   const about = [text, s.tool + (s.account ? ` ${s.account}` : ''), s.model, folder, s.workingIn && `working in ${s.workingIn}`];
   return el('article', { class: 'session' },
