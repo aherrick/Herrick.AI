@@ -21,9 +21,11 @@ namespace Herrick.AI.Desktop.Services;
 /// <param name="IsOpen">Whether it's open now. Codex doesn't record that, so its sessions never are.</param>
 /// <param name="Asked">The start of your last prompt.</param>
 /// <param name="Answer">The end of its last reply, which is where it says what comes next.</param>
+/// <param name="LimitedUntil">When the limit that stopped it is over, if one did.</param>
+/// <param name="Agents">How many agents it has at work. Only looked up for Claude.</param>
 sealed record Session(string Id, [property: JsonIgnore] string Conversation, string Tool, string? Account, string Folder,
     string? WorkingIn, string? Title, string? Model, DateTimeOffset LastActive, string Status, bool IsOpen,
-    string? Asked, string? Answer);
+    string? Asked, string? Answer, DateTimeOffset? LimitedUntil = null, int Agents = 0);
 
 /// <summary>
 /// The sessions of Claude Code, Codex and Copilot, read from the transcripts they keep on this PC. They write as they
@@ -91,7 +93,7 @@ static partial class Sessions
             .Where(file => file.LastWriteTimeUtc >= since.UtcDateTime.AddDays(-7))
             .Select(file => file.FullName);
 
-    static Session? Claude(string path, ClaudeAccount account, Dictionary<string, bool> open)
+    static Session? Claude(string path, ClaudeAccount account, Dictionary<string, JsonNode> open)
     {
         // Claude can move to other folders later, but it's listed under the one it started in.
         if (Lines(path).FirstOrDefault(line => line["cwd"] != null) is not { } first)
@@ -133,10 +135,17 @@ static partial class Sessions
             {
                 return null;
             }
-            var isOpen = open.TryGetValue(id, out var busy);
+            var process = open.GetValueOrDefault(id);
+            var status = Status(ClaudeTurn(last), process != null, (string?)process?["status"]);
+            // While its agents work, the session itself can write nothing for hours, not even when one of them asks you
+            // something.
+            var agents = status == "working" ? AgentsAtWork(path, Time(process?["startedAt"])) : [];
+            var latest = status == "waiting" ? [Time(process?["statusUpdatedAt"])] : agents;
             return new Session(id, (string?)first["uuid"] ?? id, "Claude", account.Name, folder,
                 (string?)last["cwd"] is { } now && !IsSameFolder(now, folder) ? now : null, title ?? Start(asked, 100), model,
-                (DateTimeOffset)time, Status(ClaudeTurn(last), isOpen, busy), isOpen, Start(asked), End(answer));
+                latest.Append((DateTimeOffset)time).Max(), status, process != null, Start(asked), End(answer),
+                (double?)last["quotaLimits"]?["resetsAt"] is { } reset ? DateTimeOffset.UnixEpoch.AddSeconds(reset) : null,
+                agents.Count);
         });
     }
 
@@ -162,21 +171,41 @@ static partial class Sessions
         return (string?)last["message"]?["stop_reason"] is null or "tool_use" ? "unfinished" : "replied";
     }
 
-    // The sessions an account has open, and whether each is busy, from the file that each Claude Code process keeps.
-    static Dictionary<string, bool> OpenInClaude(ClaudeAccount account)
+    // When each agent that a session has at work last wrote something. Claude Code marks one that has finished in the file
+    // beside its transcript, but not one that was stopped, nor one that was cut off before the session was opened again.
+    static List<DateTimeOffset> AgentsAtWork(string path, DateTimeOffset opened)
     {
-        var open = new Dictionary<string, bool>();
+        var atWork = new List<DateTimeOffset>();
+        var folder = Path.Combine(Path.ChangeExtension(path, null), "subagents");
+        foreach (var file in Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*.jsonl") : [])
+        {
+            if ((bool?)ReadJson(Path.ChangeExtension(file, "meta.json"))?["finished"] != true &&
+                FromEnd(file, lines => lines.FirstOrDefault(line => (string?)line["type"] is "user" or "assistant")) is { } last &&
+                ClaudeTurn(last) == "unfinished" && (DateTimeOffset?)last["timestamp"] is { } time && time > opened)
+            {
+                atWork.Add(time);
+            }
+        }
+        return atWork;
+    }
+
+    // The sessions an account has open, each with the file in which its Claude Code process keeps what it's doing.
+    static Dictionary<string, JsonNode> OpenInClaude(ClaudeAccount account)
+    {
+        var open = new Dictionary<string, JsonNode>();
         var folder = Path.Combine(account.Folder, "sessions");
         foreach (var file in Directory.Exists(folder) ? Directory.EnumerateFiles(folder, "*.json") : [])
         {
             if (ReadJson(file) is { } process && (string?)process["sessionId"] is { } id &&
                 (int?)process["pid"] is { } pid && IsHeld(file, pid))
             {
-                open[id] = (string?)process["status"] == "busy";
+                open[id] = process;
             }
         }
         return open;
     }
+
+    static DateTimeOffset Time(JsonNode? milliseconds) => DateTimeOffset.FromUnixTimeMilliseconds((long?)milliseconds ?? 0);
 
     static Session? Codex(string path, Dictionary<string, string> titles)
     {
@@ -226,7 +255,7 @@ static partial class Sessions
             }
             var busy = turn == "unfinished" && time > RestartedAt && DateTimeOffset.UtcNow - time < CodexQuiet;
             return new Session(id, id, "Codex", null, folder, null, titles.GetValueOrDefault(id) ?? Start(asked, 100), model,
-                time, Status(turn, false, busy), false, Start(asked), End(answer));
+                time, Status(turn, false, busy ? "busy" : null), false, Start(asked), End(answer));
         });
     }
 
@@ -269,6 +298,7 @@ static partial class Sessions
         return FromEnd(path, lines =>
         {
             DateTimeOffset? at = null;
+            bool? waits = null;
             string? turn = null, asked = null, answer = null, model = null;
             foreach (var line in lines)
             {
@@ -280,6 +310,12 @@ static partial class Sessions
                 }
                 at ??= (DateTimeOffset?)line["timestamp"];
                 var data = line["data"];
+                // While it waits for you to allow something or to answer, it writes nothing more but hooks.
+                if (!type.StartsWith("hook.", StringComparison.Ordinal))
+                {
+                    waits ??= type == "permission.requested" ||
+                        (type == "tool.execution_start" && (string?)data?["toolName"] == "ask_user");
+                }
                 switch (type)
                 {
                     case "abort":
@@ -301,17 +337,20 @@ static partial class Sessions
                     break;
                 }
             }
+            var doing = !isOpen || turn != "unfinished" ? null : waits == true ? "waiting" : "busy";
             return at is not { } time || turn == null ? null : new Session(id, id, "Copilot", null, folder, null,
-                Start(title, 100), model, time, Status(turn, isOpen, isOpen && turn == "unfinished"), isOpen, Start(asked),
-                End(answer));
+                Start(title, 100), model, time, Status(turn, isOpen, doing), isOpen, Start(asked), End(answer));
         });
     }
 
-    // An open session that stopped partway without being busy needs you to go on, such as for a permission.
-    static string Status(string turn, bool isOpen, bool busy) => busy ? "working" : turn switch
+    // What it's doing is "busy", "waiting" for you, or neither, such as when it was cut off and has only been opened again.
+    static string Status(string turn, bool isOpen, string? doing) => (turn, doing) switch
     {
-        "unfinished" => isOpen ? "waiting" : "cut off",
-        "replied" when isOpen => "idle",
+        (_, "busy") => "working",
+        // It can have replied already, when it's one of its agents that asks.
+        ("unfinished" or "replied", "waiting") => "waiting",
+        ("unfinished", _) => "cut off",
+        ("replied", _) when isOpen => "idle",
         _ => turn
     };
 
@@ -353,7 +392,7 @@ static partial class Sessions
 
     // What `read` makes of a transcript's last lines, newest first. Some transcripts are gigabytes, so only the end is
     // read, and more of it only when that wasn't enough.
-    static Session? FromEnd(string path, Func<IEnumerable<JsonNode>, Session?> read)
+    static T? FromEnd<T>(string path, Func<IEnumerable<JsonNode>, T?> read) where T : class
     {
         using var file = Open(path);
         for (var size = 1 << 20; ; size *= 8)
@@ -361,10 +400,10 @@ static partial class Sessions
             var end = new byte[Math.Min(size, file.Length)];
             file.Seek(-end.Length, SeekOrigin.End);
             file.ReadExactly(end);
-            var session = read(Encoding.UTF8.GetString(end).Split('\n').Reverse().Select(Parse).OfType<JsonNode>());
-            if (session != null || end.Length < size || size >= 1 << 26)
+            var found = read(Encoding.UTF8.GetString(end).Split('\n').Reverse().Select(Parse).OfType<JsonNode>());
+            if (found != null || end.Length < size || size >= 1 << 26)
             {
-                return session;
+                return found;
             }
         }
     }

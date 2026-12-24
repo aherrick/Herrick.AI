@@ -4,8 +4,8 @@ using Microsoft.Extensions.Hosting;
 namespace Herrick.AI.Desktop.Services;
 
 /// <summary>
-/// Checks the allowances of the apps' connections on a timer, keeps the latest reading for the dashboard and the tray,
-/// and saves it. The checks are free: none of them sends a prompt.
+/// Checks the allowances of the apps' connections on a timer, keeps the latest reading for the dashboard, and saves
+/// it. The checks are free: none of them sends a prompt.
 /// </summary>
 sealed class Poller(Gateway gateway, UsageDb db, DesktopOptions options) : BackgroundService
 {
@@ -14,8 +14,6 @@ sealed class Poller(Gateway gateway, UsageDb db, DesktopOptions options) : Backg
     public IReadOnlyList<Availability> Latest { get; private set; } = [];
     public DateTimeOffset? CheckedAt { get; private set; }
     public string? Error { get; private set; }
-    /// <summary>Raised after each check, on the thread that ran it.</summary>
-    public event Action? Checked;
 
     /// <summary>Reads every allowance, or without <paramref name="refresh"/>, only those last read over a minute ago.</summary>
     public async Task CheckAsync(bool refresh, CancellationToken ct)
@@ -28,10 +26,9 @@ sealed class Poller(Gateway gateway, UsageDb db, DesktopOptions options) : Backg
             Error = null;
             db.SaveLimits(Latest);
         }
-        // Keep the timer running whatever goes wrong; the dashboard and tray show the error.
+        // Keep the timer running whatever goes wrong; the dashboard shows the error.
         catch (Exception e) when (e is not OperationCanceledException) { Error = "Allowance check failed: " + e.Message; }
         finally { gate.Release(); }
-        Checked?.Invoke();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stopping)

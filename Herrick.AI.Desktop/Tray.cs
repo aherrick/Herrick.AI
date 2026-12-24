@@ -6,16 +6,17 @@ using Microsoft.Win32;
 namespace Herrick.AI.Desktop;
 
 /// <summary>
-/// The tray icon. Click it for the dashboard; right-click for the version, to start with Windows, update or exit.
+/// The tray icon. Click it for the dashboard; right-click for the version, to start with Windows, update or exit. It also
+/// says when a coding session needs you.
 /// </summary>
 sealed class Tray : ApplicationContext
 {
     readonly NotifyIcon icon;
 
-    public Tray(DesktopOptions options, Poller poller, Updates updates)
+    public Tray(DesktopOptions options, Updates updates)
     {
         var menu = new ContextMenuStrip();
-        // Creating the first control installs the UI thread's context. News from the services is posted to it.
+        // Creating the first control installs the UI thread's context. An update's progress is posted to it.
         var ui = SynchronizationContext.Current!;
         // The version running, which opens the project on GitHub. A copy run from a build has none.
         var name = updates.Version is { } running ? $"Herrick.AI v{running}" : "Herrick.AI (build)";
@@ -32,12 +33,57 @@ sealed class Tray : ApplicationContext
         update.Click += async (_, _) => await UpdateAsync(update, updates, ui);
         menu.Items.Add(update);
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
-        icon = new NotifyIcon
-        {
-            Icon = AppIcon(), Text = Summary(name, poller.Error, poller.Latest), ContextMenuStrip = menu, Visible = true
-        };
+        icon = new NotifyIcon { Icon = AppIcon(), Text = name, ContextMenuStrip = menu, Visible = true };
         icon.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) Shell.Open(options.Url); };
-        poller.Checked += () => ui.Post(_ => icon.Text = Summary(name, poller.Error, poller.Latest), null);
+        icon.BalloonTipClicked += (_, _) => Shell.Open(options.Url + "#sessions");
+        _ = WatchSessions();
+    }
+
+    // Says which sessions have come to need you since the last check: one waits for you, or a limit or an error stopped it.
+    // It gives you half a minute first, as you may be right there.
+    async Task WatchSessions()
+    {
+        IReadOnlyList<Session>? known = null;
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        do
+        {
+            try
+            {
+                var sessions = await Task.Run(() => Sessions.Since(DateTimeOffset.UtcNow.AddDays(-1)).Sessions);
+                List<Session> needing = [.. sessions.Where(s => s.Status is "waiting" or "limit" or "error" &&
+                    DateTimeOffset.UtcNow - s.LastActive > timer.Period)];
+                // What needed you before the app started isn't news.
+                Tell([.. needing.ExceptBy((known ?? needing).Select(s => (s.Id, s.LastActive)), s => (s.Id, s.LastActive))]);
+                known = needing;
+            }
+            // The files are other programs', which can be writing to them. The next check comes soon.
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        while (await timer.WaitForNextTickAsync());
+    }
+
+    // In one notification, as Windows shows only the last of several.
+    void Tell(IReadOnlyList<Session> news)
+    {
+        if (news is [var one])
+        {
+            // The last thing in a session that a limit or an error stopped is the notice that says so.
+            var notice = one.Status == "waiting" ? "" : "\n" + one.Answer;
+            icon.ShowBalloonTip(5000, Need(one), (one.Title ?? "Untitled") + notice, ToolTipIcon.None);
+        }
+        else if (news.Count > 1)
+        {
+            icon.ShowBalloonTip(5000, $"{news.Count} sessions need you", string.Join('\n', news.Select(Need)), ToolTipIcon.None);
+        }
+
+        static string Need(Session session) => new DirectoryInfo(session.Folder).Name + session.Status switch
+        {
+            "waiting" => " is waiting for you",
+            "limit" => " stopped at the plan's limit",
+            _ => " was stopped by an error"
+        };
     }
 
     // Looks for a new version. A notification says when this one is up to date; a new one is offered in a dialog, then
@@ -104,21 +150,6 @@ sealed class Tray : ApplicationContext
         {
             icon.ShowBalloonTip(5000, "Herrick.AI", "Start with Windows was not changed: " + e.Message, ToolTipIcon.Error);
         }
-    }
-
-    // The icon's tip: the version, then which of the apps' connections can answer now, and why the others can't. Windows
-    // shows at most 127 characters, so a long list is shortened.
-    static string Summary(string name, string? error, IReadOnlyList<Availability> latest)
-    {
-        if (error != null) return name + "\nThe allowance check failed";
-        if (latest.Count == 0) return name + "\nNo app has connected yet";
-        var ready = latest.Where(a => a.IsAvailable).Select(a => a.Route.Id).ToList();
-        var notReady = latest.Where(a => !a.IsAvailable).ToList();
-        string Tip(bool reasons) => $"{name}\nReady: {(ready.Count > 0 ? string.Join(", ", ready) : "none")}" +
-            (notReady.Count == 0 ? "" : "\nNot ready: " +
-                string.Join(", ", notReady.Select(a => reasons ? $"{a.Route.Id} ({a.Status})" : a.Route.Id)));
-        return new[] { Tip(reasons: true), Tip(reasons: false), $"{name}\n{ready.Count} of {latest.Count} ready" }
-            .First(tip => tip.Length <= 127);
     }
 
     protected override void ExitThreadCore()

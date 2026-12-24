@@ -33,10 +33,13 @@ static class Program
         try { app.Start(); }
         catch (Exception e) { return Fail(e); }
         if (options.Tray)
-            Application.Run(new Tray(options, app.Services.GetRequiredService<Poller>(),
-                app.Services.GetRequiredService<Updates>()));
+        {
+            Application.Run(new Tray(options, app.Services.GetRequiredService<Updates>()));
+        }
         else
+        {
             app.WaitForShutdown();
+        }
         app.StopAsync().GetAwaiter().GetResult();
         return 0;
     }

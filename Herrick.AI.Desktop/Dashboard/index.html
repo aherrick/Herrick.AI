@@ -132,7 +132,7 @@
   <div id="sessions" hidden>
     <h2>Plan allowance left</h2>
     <div class="cards" id="plans"></div>
-    <div id="left"></div>
+    <div id="unfinished"></div>
     <div class="head">
       <h2>Sessions</h2>
       <div class="range" role="group" aria-label="Group by">
@@ -191,9 +191,14 @@ const HOUR = 36e5;
 // The Sessions view's groups by time: the hours since a session was last active, and what that is called.
 const AGES = [[1, 'Past hour'], [6, '1 to 6 hours ago'], [12, '6 to 12 hours ago'], [24, '12 to 24 hours ago'],
   [168, '1 to 7 days ago'], [Infinity, 'Over 7 days ago']];
+// The tray's notifications about sessions open the page on that view.
+if (location.hash === '#sessions') {
+  localStorage.setItem('herrick-view', 'sessions');
+  history.replaceState(null, '', '/');
+}
 // Every folder starts collapsed, and so do the groups of sessions over a day old.
 const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: localStorage.getItem('herrick-days') ?? '7',
-  group: localStorage.getItem('herrick-group') ?? 'folder', data: null, sessions: null,
+  group: localStorage.getItem('herrick-group') ?? 'folder', data: null, sessions: null, plans: [],
   expanded: new Set(AGES.filter(([hours]) => hours <= 24).map(([, name]) => name)), opening: null, problem: null };
 
 // ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
@@ -648,13 +653,13 @@ const SESSION_STATUS = {
 };
 
 function renderSessions() {
-  const { sessions, unreadable, restartedAt } = state.sessions;
+  const { sessions, unreadable } = state.sessions;
   $('error').hidden = !state.problem;
   $('error').textContent = state.problem ?? '';
-  const left = sessions.filter(isLeft);
-  $('left').replaceChildren(...(left.length ? [el('h2', {}, `Not picked up since the restart at ${when(restartedAt)}`),
-    el('section', { class: 'card' }, ...left.map(s => session(s, true, s.folder)))] : []));
-  const groups = Map.groupBy(sessions.filter(s => !left.includes(s)), s => state.group === 'time'
+  const unfinished = sessions.filter(isUnfinished);
+  $('unfinished').replaceChildren(...(unfinished.length ? [el('h2', {}, 'Unfinished'),
+    el('section', { class: 'card' }, ...unfinished.map(s => session(s, true, s.folder)))] : []));
+  const groups = Map.groupBy(sessions.filter(s => !isUnfinished(s)), s => state.group === 'time'
     ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : s.folder.toLowerCase());
   $('groups').replaceChildren(
     ...[...groups].map(([key, list]) => groupCard(key, list)),
@@ -663,10 +668,27 @@ function renderSessions() {
       `Transcripts that could not be read, so their sessions are missing here: ${count(unreadable)}.`)] : []));
 }
 
-// For a day after a restart, whatever was in use in the 12 hours before it comes first, until it's opened or done with.
-function isLeft(s) {
-  const restarted = new Date(state.sessions.restartedAt), before = restarted - new Date(s.lastActive);
-  return !s.isOpen && before > 0 && before < 12 * HOUR && Date.now() - restarted < 24 * HOUR && !state.sessions.done.includes(s.id);
+// These come first, until they're gone on with or you press Done. Opening one doesn't take it off.
+const isUnfinished = s => state.sessions.unfinished.includes(s.id);
+
+// The agents that some sessions have at work, to follow what those are doing.
+function withAgents(list) {
+  const agents = list.reduce((sum, s) => sum + s.agents, 0);
+  return agents ? ` with ${agents} ${agents === 1 ? 'agent' : 'agents'}` : '';
+}
+
+// How it ended or what it's doing. For one that its plan's limit stopped, also when it can go on: something else can have
+// used up the plan again since then.
+function describe(s) {
+  const [kind, , text] = SESSION_STATUS[s.status];
+  if (s.status === 'limit') {
+    const plan = state.plans.find(p => p.tool === s.tool && p.account === s.account);
+    const usedUp = plan?.limits.filter(l => l.remaining <= 0 && !l.name.includes(' ')) ?? [];
+    const until = Math.max(new Date(s.limitedUntil), ...usedUp.map(l => new Date(l.resetsAt)));
+    return until > Date.now() ? `${text} until ${when(until)}` : `${text}, can go on now`;
+  }
+  // The others on the list say by themselves why they're there.
+  return isUnfinished(s) && kind === 'off' ? `${text}, nothing new since the restart at ${when(state.sessions.restartedAt)}` : text + withAgents([s]);
 }
 
 // A folder's sessions, or those of a stretch of time. It can be collapsed, so its row says what is open in it.
@@ -679,7 +701,7 @@ function groupCard(key, list) {
       el('span', { class: 'path muted small' }, !byTime && list[0].folder),
       ...Object.entries(SESSION_STATUS).filter(([status]) => open[status]).map(([status, [kind, mark, text]]) =>
         el('span', { class: 'legend-item small' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
-          `${open[status].length} ${text.toLowerCase()}`)),
+          `${open[status].length} ${text.toLowerCase()}${withAgents(open[status])}`)),
       el('span', { class: 'muted small' }, `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${when(list[0].lastActive)}`)),
     ...list.map((s, i) => session(s, i === 0 || s.isOpen, byTime && s.folder)));
   card.addEventListener('toggle', () => state.expanded[card.open ? 'add' : 'delete'](key));
@@ -688,17 +710,17 @@ function groupCard(key, list) {
 
 // In full with what was asked and how the last reply ended, or only what it is.
 function session(s, full, folder) {
-  const [kind, mark, text] = SESSION_STATUS[s.status];
+  const [kind, mark] = SESSION_STATUS[s.status];
   const button = el('button', { type: 'button', ...(state.opening && { disabled: '' }) },
     state.opening === s.id ? 'Opening…' : 'Open');
   button.addEventListener('click', () => openSession(s));
   const done = el('button', { type: 'button', title: 'Take it off this list. It stays under Sessions below.' }, 'Done');
   done.addEventListener('click', () => fetch(`/api/sessions/${encodeURIComponent(s.id)}/done`, { method: 'POST' }).then(load, load));
-  const about = [text, s.tool + (s.account ? ` ${s.account}` : ''), s.model, folder, s.workingIn && `working in ${s.workingIn}`];
+  const about = [describe(s), s.tool + (s.account ? ` ${s.account}` : ''), s.model, folder, s.workingIn && `working in ${s.workingIn}`];
   return el('article', { class: 'session' },
     el('div', { class: 'head' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
       el('strong', { class: 'title' }, s.title ?? 'Untitled'),
-      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' }, button, isLeft(s) && done)),
+      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' }, button, isUnfinished(s) && done)),
     el('p', { class: 'muted small' }, about.filter(Boolean).join(' · ')),
     full && s.asked && s.asked !== s.title && el('p', {}, el('span', { class: 'muted' }, 'You: '), s.asked),
     full && s.answer && el('p', {}, el('span', { class: 'muted' }, `${s.tool}: `), s.answer));
@@ -773,7 +795,11 @@ async function loadPlans(refresh = false) {
   if (document.hidden) return;
   try {
     const data = await get(`/api/plans?refresh=${refresh}`);
-    if (state.view === 'sessions') renderPlans(data);
+    state.plans = data.plans;
+    if (state.view !== 'sessions') return;
+    renderPlans(data);
+    // They say when a session that a limit stopped can go on.
+    if (state.sessions) renderSessions();
   } catch (error) {
     $('plans').replaceChildren(el('p', { class: 'muted' }, `Could not check the plans: ${error.message}`));
   }

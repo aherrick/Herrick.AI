@@ -20,8 +20,8 @@ static class SessionEndpoints
             return Results.Json(new
             {
                 sessions, unreadable, Sessions.RestartedAt,
-                // One that was gone on with since then isn't done any more.
-                done = sessions.Where(s => done.GetValueOrDefault(s.Id) > s.LastActive).Select(s => s.Id)
+                // One that was gone on with since you were done with it can be on the list again.
+                unfinished = sessions.Where(s => IsUnfinished(s) && done.GetValueOrDefault(s.Id) <= s.LastActive).Select(s => s.Id)
             });
         });
         app.MapGet("/api/plans", async (Plans plans, bool? refresh) =>
@@ -29,16 +29,11 @@ static class SessionEndpoints
             var (latest, checkedAt) = await plans.Read(refresh == true);
             return Results.Json(new { plans = latest, checkedAt });
         });
-        app.MapPost("/api/sessions/{id}/open", async (UsageDb db, string id) =>
+        app.MapPost("/api/sessions/{id}/open", async (string id) =>
         {
-            var session = Sessions.Since(DateTimeOffset.UtcNow.AddDays(-365)).Sessions.FirstOrDefault(s => s.Id == id);
+            // The page lists 30 days at most, and the tools can keep their sessions for much longer.
+            var session = Sessions.Since(DateTimeOffset.UtcNow.AddDays(-31)).Sessions.FirstOrDefault(s => s.Id == id);
             var problem = session == null ? "That session isn't there any more." : await VsCode.Open(session);
-            // Opening one is enough to take it off the list of what a restart left behind. Copilot and Codex don't record
-            // that a session was opened.
-            if (problem == null && session?.LastActive < Sessions.RestartedAt)
-            {
-                db.SaveDone(id);
-            }
             return problem == null ? Results.NoContent() : Results.BadRequest(new { error = new { message = problem } });
         });
         app.MapPost("/api/sessions/{id}/done", (UsageDb db, string id) =>
@@ -46,5 +41,14 @@ static class SessionEndpoints
             db.SaveDone(id);
             return Results.NoContent();
         });
+    }
+
+    // Whether it was left partway or needs you. Whatever was in use in the 12 hours before the last restart counts too,
+    // however it ended, until it's gone on with. Only opening it isn't enough.
+    static bool IsUnfinished(Session session)
+    {
+        var before = Sessions.RestartedAt - session.LastActive;
+        return session.Status is "waiting" or "cut off" or "limit" or "error" ||
+            (before > TimeSpan.Zero && before < TimeSpan.FromHours(12));
     }
 }
