@@ -45,16 +45,17 @@
   #plans { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
   #plans .meters { margin-top: 12px; grid-template-columns: auto 1fr auto; }
   #plans .reset { grid-column: 1 / 4; }
-  .folder { margin: 0 0 12px; }
-  .folder > summary { margin: -16px; padding: 16px; color: inherit; }
-  .folder > summary::before { content: "+"; width: 12px; text-align: center; font-size: 18px; line-height: 1; }
-  .folder[open] > summary::before { content: "−"; }
-  .folder .path { flex: 1; overflow-wrap: anywhere; }
+  .group { margin: 0 0 12px; }
+  .group > summary { margin: -16px; padding: 16px; color: inherit; }
+  .group > summary::before { content: "+"; width: 12px; text-align: center; font-size: 18px; line-height: 1; }
+  .group[open] > summary::before { content: "−"; }
   .session { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--grid); }
   .session:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-  .session .title { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
+  .session .title, .group .path { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
   .session p { margin: 4px 0 0; overflow-wrap: anywhere; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #sessions > .head { margin: 32px 0 12px; }
+  .head h2 { margin: 0; }
   .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
   .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
   .badge.good { background: var(--good); }
@@ -131,7 +132,15 @@
   <div id="sessions" hidden>
     <h2>Plan allowance left</h2>
     <div class="cards" id="plans"></div>
-    <div id="folders"></div>
+    <div id="left"></div>
+    <div class="head">
+      <h2>Sessions</h2>
+      <div class="range" role="group" aria-label="Group by">
+        <button type="button" data-group="folder">By folder</button>
+        <button type="button" data-group="time">By time</button>
+      </div>
+    </div>
+    <div id="groups"></div>
   </div>
 
   <div id="usage" hidden>
@@ -178,8 +187,13 @@
 const $ = id => document.getElementById(id);
 const SLOTS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
 const NS = 'http://www.w3.org/2000/svg';
-const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: Number(localStorage.getItem('herrick-days')) || 7,
-  data: null, sessions: null, expanded: new Set(), opening: null, problem: null };
+// The Sessions view's groups by time: the hours since a session was last active, and what that is called.
+const AGES = [[1, 'Past hour'], [6, '1 to 6 hours ago'], [12, '6 to 12 hours ago'], [24, '12 to 24 hours ago'],
+  [168, '1 to 7 days ago'], [Infinity, 'Over 7 days ago']];
+// Every folder starts collapsed, and so do the groups of sessions over a day old.
+const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: localStorage.getItem('herrick-days') ?? '7',
+  group: localStorage.getItem('herrick-group') ?? 'folder', data: null, sessions: null,
+  expanded: new Set(AGES.filter(([hours]) => hours <= 24).map(([, name]) => name)), opening: null, problem: null };
 
 // ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
 
@@ -610,7 +624,7 @@ function renderBreakdown(data, colors) {
     : el('p', { class: 'empty muted' }, 'No attempts in this period.'));
 }
 
-// ---- Sessions: what's left on each plan, then what every coding agent on this PC was doing, by folder. ----
+// ---- Sessions: what's left on each plan, then what every coding agent on this PC was doing, by folder or by time. ----
 
 function renderPlans({ plans, checkedAt }) {
   $('checked').textContent = `Allowances checked ${when(checkedAt)}`;
@@ -624,9 +638,10 @@ function renderPlans({ plans, checkedAt }) {
 const SESSION_STATUS = {
   'working': ['good', '▸', 'Working now'],
   'waiting': ['warning', '!', 'Open, waiting for you'],
+  'idle': ['off', '✓', 'Replied, still open'],
   'replied': ['off', '✓', 'Closed after its reply'],
   'cut off': ['warning', '!', 'Cut off partway through'],
-  'limit': ['warning', '!', "Stopped at its plan's limit"],
+  'limit': ['warning', '!', "Stopped at the plan's limit"],
   'stopped': ['off', '–', 'Stopped by you'],
   'error': ['warning', '!', 'Stopped by an error']
 };
@@ -639,30 +654,30 @@ function renderSessions() {
   const restarted = new Date(restartedAt), hour = 36e5;
   const left = Date.now() - restarted > 24 * hour ? [] : sessions.filter(s => !s.isOpen
     && new Date(s.lastActive) < restarted && restarted - new Date(s.lastActive) < 12 * hour);
-  const folders = Map.groupBy(sessions.filter(s => !left.includes(s)), s => s.folder.toLowerCase());
-  $('folders').replaceChildren(
-    ...(left.length ? [el('h2', {}, `Not picked up since the restart at ${when(restartedAt)}`),
-      el('section', { class: 'card' }, ...left.map(s => session(s, true, s.folder)))] : []),
-    el('h2', {}, 'By folder'),
-    ...[...folders].map(([key, list]) => folderCard(key, list)),
+  $('left').replaceChildren(...(left.length ? [el('h2', {}, `Not picked up since the restart at ${when(restartedAt)}`),
+    el('section', { class: 'card' }, ...left.map(s => session(s, true, s.folder)))] : []));
+  const groups = Map.groupBy(sessions.filter(s => !left.includes(s)), s => state.group === 'time'
+    ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * hour)[1] : s.folder.toLowerCase());
+  $('groups').replaceChildren(
+    ...[...groups].map(([key, list]) => groupCard(key, list)),
     ...(sessions.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]),
     ...(unreadable ? [el('p', { class: 'muted small' },
       `Transcripts that could not be read, so their sessions are missing here: ${count(unreadable)}.`)] : []));
 }
 
-// Collapsed until it's clicked, so its row says what is open in it.
-function folderCard(key, list) {
-  const working = list.filter(s => s.status === 'working').length;
-  const waiting = list.filter(s => s.isOpen && s.status !== 'working').length;
-  const open = Object.entries({ working, waiting }).filter(([, n]) => n > 0).flatMap(([status, n]) => {
-    const [kind, mark] = SESSION_STATUS[status];
-    return [el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), el('span', { class: 'small' }, `${n} ${status}`)];
-  });
-  const card = el('details', { class: 'card folder', ...(state.expanded.has(key) && { open: '' }) },
-    el('summary', { class: 'head' }, el('h3', {}, list[0].folder.split('\\').filter(Boolean).at(-1)),
-      el('span', { class: 'path muted small' }, list[0].folder), ...open,
+// A folder's sessions, or those of a stretch of time. It can be collapsed, so its row says what is open in it.
+function groupCard(key, list) {
+  const byTime = state.group === 'time';
+  // Codex doesn't say which of its sessions are open, but one that is working is.
+  const open = Object.groupBy(list.filter(s => s.isOpen || s.status === 'working'), s => s.status);
+  const card = el('details', { class: 'card group', ...(state.expanded.has(key) && { open: '' }) },
+    el('summary', { class: 'head' }, el('h3', {}, byTime ? key : list[0].folder.split('\\').filter(Boolean).at(-1)),
+      el('span', { class: 'path muted small' }, !byTime && list[0].folder),
+      ...Object.entries(SESSION_STATUS).filter(([status]) => open[status]).map(([status, [kind, mark, text]]) =>
+        el('span', { class: 'legend-item small' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
+          `${open[status].length} ${text.toLowerCase()}`)),
       el('span', { class: 'muted small' }, `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${when(list[0].lastActive)}`)),
-    ...list.map((s, i) => session(s, i === 0 || s.isOpen)));
+    ...list.map((s, i) => session(s, i === 0 || s.isOpen, byTime && s.folder)));
   card.addEventListener('toggle', () => state.expanded[card.open ? 'add' : 'delete'](key));
   return card;
 }
@@ -726,10 +741,9 @@ async function load() {
   $('app').classList.add('loading');
   const { view, days } = state;
   for (const id of ['usage', 'sessions']) $(id).hidden = id !== view;
-  for (const button of document.querySelectorAll('[data-view]'))
-    button.setAttribute('aria-pressed', String(button.dataset.view === view));
-  for (const button of document.querySelectorAll('[data-days]'))
-    button.setAttribute('aria-pressed', String(Number(button.dataset.days) === days));
+  for (const choice of ['view', 'days', 'group'])
+    for (const button of document.querySelectorAll(`[data-${choice}]`))
+      button.setAttribute('aria-pressed', String(button.dataset[choice] === state[choice]));
   try {
     if (view === 'sessions') {
       loadPlans();
@@ -759,18 +773,13 @@ async function loadPlans(refresh = false) {
   }
 }
 
-for (const button of document.querySelectorAll('[data-view]'))
-  button.addEventListener('click', () => {
-    state.view = button.dataset.view;
-    localStorage.setItem('herrick-view', state.view);
-    load();
-  });
-for (const button of document.querySelectorAll('[data-days]'))
-  button.addEventListener('click', () => {
-    state.days = Number(button.dataset.days);
-    localStorage.setItem('herrick-days', state.days);
-    load();
-  });
+for (const choice of ['view', 'days', 'group'])
+  for (const button of document.querySelectorAll(`[data-${choice}]`))
+    button.addEventListener('click', () => {
+      state[choice] = button.dataset[choice];
+      localStorage.setItem(`herrick-${choice}`, state[choice]);
+      load();
+    });
 $('check').addEventListener('click', async () => {
   const button = $('check');
   button.disabled = true;

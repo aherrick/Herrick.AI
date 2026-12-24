@@ -15,8 +15,8 @@ namespace Herrick.AI.Desktop.Services;
 /// <param name="Folder">The folder it was started in, which is where to go back to it.</param>
 /// <param name="WorkingIn">The folder it last worked in, when that is another one.</param>
 /// <param name="Status">
-/// "working"; "waiting" for you, when it's open; "replied", when it's closed; "cut off" partway through a reply;
-/// "limit" when its plan ran out; "stopped" by you; or "error".
+/// "working"; "waiting" for you partway, such as for a permission; "idle", when it replied and is still open; "replied",
+/// when it's closed; "cut off" partway through a reply; "limit" when its plan ran out; "stopped" by you; or "error".
 /// </param>
 /// <param name="IsOpen">Whether it's open now. Codex doesn't record that, so its sessions never are.</param>
 /// <param name="Asked">The start of your last prompt.</param>
@@ -140,11 +140,13 @@ static partial class Sessions
         });
     }
 
-    // Neither a subagent's message nor what Claude Code adds by itself, such as a slash command it ran.
+    // Neither a subagent's message nor what Claude Code adds by itself, such as a slash command it ran or a note that a
+    // background task ended.
     static bool IsMessage(JsonNode line) => (bool?)line["isSidechain"] != true && (bool?)line["isMeta"] != true &&
         Text(line["message"]?["content"]) is var text &&
         text?.StartsWith("<command-name>", StringComparison.Ordinal) != true &&
-        text?.StartsWith("<local-command", StringComparison.Ordinal) != true;
+        text?.StartsWith("<local-command", StringComparison.Ordinal) != true &&
+        text?.StartsWith("<task-notification>", StringComparison.Ordinal) != true;
 
     static string ClaudeTurn(JsonNode last)
     {
@@ -305,11 +307,11 @@ static partial class Sessions
         });
     }
 
-    // An open session that isn't busy waits for you, whether it has replied or needs a permission to go on.
+    // An open session that stopped partway without being busy needs you to go on, such as for a permission.
     static string Status(string turn, bool isOpen, bool busy) => busy ? "working" : turn switch
     {
         "unfinished" => isOpen ? "waiting" : "cut off",
-        "replied" when isOpen => "waiting",
+        "replied" when isOpen => "idle",
         _ => turn
     };
 
