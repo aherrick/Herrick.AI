@@ -179,7 +179,7 @@ To send an app's prompts through it, use `HerrickDesktop` instead of `HerrickAI`
 var ai = new HerrickDesktop("my-app");
 ```
 
-The dashboard's **Sessions** view shows what's left on each plan, then every Claude Code, Codex and Copilot session on this PC, by folder or by how long ago it was active. What's unfinished comes first: sessions that wait for you, were cut off, such as by a restart, or were stopped by a limit or an error. Each stays there until you go on with it or press **Done**. A notification says when Claude or Copilot waits for you, and when a limit or an error stops Claude.
+The dashboard's **Sessions** view shows what's left on each plan, then every Claude Code, Codex and Copilot session on this PC, by folder or by how long ago it was active. What's unfinished comes first: sessions that wait for you, were cut off, such as by a restart, or were stopped by a limit or an error. Each stays there until you go on with it or press **Done**. Pin a session to keep it above all others, and use the search box to find any session, however old. A notification says when Claude or Copilot waits for you, and when a limit or an error stops Claude.
 
 **Open** goes back to a session in VS Code. If you keep several Claude accounts with the [Multi-Account Switcher](https://marketplace.visualstudio.com/items?itemName=kahuecosta.claude-code-multi-account) extension, it switches the window to the session's account first.
 

@@ -7,7 +7,7 @@ namespace Herrick.AI.Desktop.Api;
 
 /// <summary>
 /// What the page's Sessions view shows: the coding sessions on this PC, what's left on the plans they use, and a button's
-/// worth each of "open it again" and "I'm done with it".
+/// worth each of "open it again", "I'm done with it" and "keep it at the top".
 /// </summary>
 static class SessionEndpoints
 {
@@ -15,11 +15,14 @@ static class SessionEndpoints
     {
         app.MapGet("/api/sessions", (UsageDb db, int? days) =>
         {
-            var (sessions, unreadable) = Sessions.Since(DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days ?? 7, 1, 365)));
+            var pinned = db.PinnedSessions();
+            // All of them, unless it's for a number of days.
+            var (sessions, unreadable) = Sessions.Since(days is { } last
+                ? DateTimeOffset.UtcNow.AddDays(-Math.Clamp(last, 1, 365)) : DateTimeOffset.UnixEpoch, pinned);
             var done = db.DoneSessions();
             return Results.Json(new
             {
-                sessions, unreadable, Sessions.RestartedAt,
+                sessions, unreadable, Sessions.RestartedAt, pinned,
                 // One that was gone on with since you were done with it can be on the list again.
                 unfinished = sessions.Where(s => IsUnfinished(s) && done.GetValueOrDefault(s.Id) <= s.LastActive).Select(s => s.Id)
             });
@@ -31,14 +34,18 @@ static class SessionEndpoints
         });
         app.MapPost("/api/sessions/{id}/open", async (string id) =>
         {
-            // The page lists 30 days at most, and the tools can keep their sessions for much longer.
-            var session = Sessions.Since(DateTimeOffset.UtcNow.AddDays(-31)).Sessions.FirstOrDefault(s => s.Id == id);
+            var session = Sessions.Since(DateTimeOffset.UtcNow, id).Sessions.FirstOrDefault(s => s.Id == id);
             var problem = session == null ? "That session isn't there any more." : await VsCode.Open(session);
             return problem == null ? Results.NoContent() : Results.BadRequest(new { error = new { message = problem } });
         });
         app.MapPost("/api/sessions/{id}/done", (UsageDb db, string id) =>
         {
             db.SaveDone(id);
+            return Results.NoContent();
+        });
+        app.MapPost("/api/sessions/{id}/pin", (UsageDb db, string id, bool on) =>
+        {
+            db.SavePin(id, on);
             return Results.NoContent();
         });
     }

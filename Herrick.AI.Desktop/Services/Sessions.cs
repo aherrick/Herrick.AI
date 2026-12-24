@@ -42,8 +42,12 @@ static partial class Sessions
     /// <summary>When Windows started. A session that was open before that was closed by it, such as by a power cut.</summary>
     public static DateTimeOffset RestartedAt => DateTimeOffset.UtcNow.AddMilliseconds(-Environment.TickCount64);
 
-    /// <summary>The sessions active since a time, latest first, and how many transcripts couldn't be read.</summary>
-    public static (IReadOnlyList<Session> Sessions, int Unreadable) Since(DateTimeOffset since)
+    /// <summary>
+    /// The sessions active since a time, and those with the given ids however old they are, latest first. Also how many
+    /// transcripts couldn't be read.
+    /// </summary>
+    public static (IReadOnlyList<Session> Sessions, int Unreadable) Since(DateTimeOffset since,
+        params IReadOnlyCollection<string> ids)
     {
         var found = new List<Session>();
         var unreadable = 0;
@@ -67,11 +71,11 @@ static partial class Sessions
 
         void Read(string folder, string pattern, int depth, Func<string, Session?> read)
         {
-            foreach (var path in Transcripts(folder, pattern, depth, since))
+            foreach (var path in Transcripts(folder, pattern, depth, since, ids))
             {
                 try
                 {
-                    if (read(path) is { } session && session.LastActive >= since)
+                    if (read(path) is { } session && (session.LastActive >= since || ids.Contains(session.Id)))
                     {
                         found.Add(session);
                     }
@@ -86,11 +90,12 @@ static partial class Sessions
     }
 
     // Windows can leave a file's date as it was while a program keeps the file open, so files dated up to a week
-    // earlier are read too.
-    static IEnumerable<string> Transcripts(string folder, string pattern, int depth, DateTimeOffset since) =>
+    // earlier are read too. Each tool has a session's id in the path of its transcript.
+    static IEnumerable<string> Transcripts(string folder, string pattern, int depth, DateTimeOffset since,
+        IReadOnlyCollection<string> ids) =>
         !Directory.Exists(folder) ? [] : new DirectoryInfo(folder)
             .EnumerateFiles(pattern, new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = depth })
-            .Where(file => file.LastWriteTimeUtc >= since.UtcDateTime.AddDays(-7))
+            .Where(file => file.LastWriteTimeUtc >= since.UtcDateTime.AddDays(-7) || ids.Any(file.FullName.Contains))
             .Select(file => file.FullName);
 
     static Session? Claude(string path, ClaudeAccount account, Dictionary<string, JsonNode> open)

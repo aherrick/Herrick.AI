@@ -5,8 +5,8 @@ namespace Herrick.AI.Desktop.Data;
 
 /// <summary>
 /// Usage history in one SQLite file: a row for every attempt, with the app that asked, and for every allowance
-/// reading. Also the coding sessions you're done with. Prompts, images and answers are never stored. Times are UTC, in
-/// ISO 8601.
+/// reading. Also the coding sessions you're done with and those you pinned. Prompts, images and answers are never stored.
+/// Times are UTC, in ISO 8601.
 /// </summary>
 sealed class UsageDb
 {
@@ -41,6 +41,8 @@ sealed class UsageDb
         CREATE TABLE IF NOT EXISTS done_sessions (
             id TEXT NOT NULL PRIMARY KEY,
             at TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS pinned_sessions (
+            id TEXT NOT NULL PRIMARY KEY) WITHOUT ROWID;
         """;
 
     public sealed record ConnectionUsage(string Connection, long Answers, long Failures, long Skips, long? InputTokens,
@@ -130,6 +132,13 @@ sealed class UsageDb
     /// <summary>The coding sessions you're done with, and since when.</summary>
     public Dictionary<string, DateTimeOffset> DoneSessions() => Query("SELECT id, at FROM done_sessions",
         row => KeyValuePair.Create(row.GetString(0), row.GetDateTimeOffset(1))).ToDictionary();
+
+    public void SavePin(string session, bool on) => Save(db => Run(db, on
+        ? "INSERT OR IGNORE INTO pinned_sessions VALUES ($id)"
+        : "DELETE FROM pinned_sessions WHERE id = $id", ("$id", session)));
+
+    /// <summary>The coding sessions you pinned.</summary>
+    public IReadOnlyCollection<string> PinnedSessions() => Query("SELECT id FROM pinned_sessions", row => row.GetString(0));
 
     public IReadOnlyList<ConnectionUsage> Usage(DateTimeOffset since) => Query("""
         SELECT connection, SUM(status = 'ok'), SUM(status <> 'ok' AND NOT skipped), SUM(skipped), SUM(input_tokens),

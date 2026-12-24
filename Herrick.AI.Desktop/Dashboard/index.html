@@ -35,10 +35,15 @@
   .small { font-size: 12px; }
   .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
   .range { display: flex; gap: 4px; }
-  button { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button, #search { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; outline-color: var(--ink); }
+  button { cursor: pointer; }
   button:hover { background: var(--wash); }
   button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
   button:disabled { cursor: default; opacity: .6; }
+  .pin[aria-pressed="false"] { filter: grayscale(1); }
+  #search { width: 100%; margin-top: 16px; }
+  /* Until the older sessions are read too, nothing says that there are none. */
+  .loading #none { visibility: hidden; }
   .banner { margin: 16px 0 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--critical); }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
   .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
@@ -54,7 +59,7 @@
   .session .title, .group .path { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
   .session p { margin: 4px 0 0; overflow-wrap: anywhere; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  #sessions > .head { margin: 32px 0 12px; }
+  #lists > .head { margin: 32px 0 12px; }
   .head h2 { margin: 0; }
   .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
   .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
@@ -130,17 +135,22 @@
   <p class="banner" id="error" role="alert" hidden></p>
 
   <div id="sessions" hidden>
-    <h2>Plan allowance left</h2>
-    <div class="cards" id="plans"></div>
-    <div id="unfinished"></div>
-    <div class="head">
-      <h2>Sessions</h2>
-      <div class="range" role="group" aria-label="Group by">
-        <button type="button" data-group="folder">By folder</button>
-        <button type="button" data-group="time">By time</button>
+    <input type="search" id="search" placeholder="Search all sessions" aria-label="Search all sessions" autocomplete="off" spellcheck="false">
+    <div id="found"></div>
+    <div id="lists">
+      <h2>Plan allowance left</h2>
+      <div class="cards" id="plans"></div>
+      <div id="pinned"></div>
+      <div id="unfinished"></div>
+      <div class="head">
+        <h2>Sessions</h2>
+        <div class="range" role="group" aria-label="Group by">
+          <button type="button" data-group="folder">By folder</button>
+          <button type="button" data-group="time">By time</button>
+        </div>
       </div>
+      <div id="groups"></div>
     </div>
-    <div id="groups"></div>
   </div>
 
   <div id="usage" hidden>
@@ -653,23 +663,47 @@ const SESSION_STATUS = {
 };
 
 function renderSessions() {
-  const { sessions, unreadable } = state.sessions;
+  const { sessions, unreadable } = state.sessions, words = searched();
   $('error').hidden = !state.problem;
   $('error').textContent = state.problem ?? '';
-  const unfinished = sessions.filter(isUnfinished);
-  $('unfinished').replaceChildren(...(unfinished.length ? [el('h2', {}, 'Unfinished'),
-    el('section', { class: 'card' }, ...unfinished.map(s => session(s, true, s.folder)))] : []));
-  const groups = Map.groupBy(sessions.filter(s => !isUnfinished(s)), s => state.group === 'time'
+  const missing = unreadable ? [el('p', { class: 'muted small' },
+    `Transcripts that could not be read, so their sessions are missing here: ${count(unreadable)}.`)] : [];
+  $('lists').hidden = words.length > 0;
+  $('found').hidden = !words.length;
+  if (words.length) {
+    const found = sessions.filter(s => {
+      const text = [s.title, s.tool, s.account, s.model, s.folder, s.workingIn, s.asked, s.answer].join(' ').toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+    $('found').replaceChildren(...sessionList('Search results', found),
+      ...(found.length ? [] : [el('p', { class: 'muted', id: 'none' }, 'No sessions found.')]), ...missing);
+    return;
+  }
+  $('pinned').replaceChildren(...sessionList('Pinned', sessions.filter(isPinned)));
+  // Right after a search, the ones from before the period are still here.
+  const recent = sessions.filter(s => !isPinned(s) && Date.now() - new Date(s.lastActive) < state.days * 24 * HOUR);
+  $('unfinished').replaceChildren(...sessionList('Unfinished', recent.filter(isUnfinished), true));
+  const groups = Map.groupBy(recent.filter(s => !isUnfinished(s)), s => state.group === 'time'
     ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : s.folder.toLowerCase());
   $('groups').replaceChildren(
     ...[...groups].map(([key, list]) => groupCard(key, list)),
-    ...(sessions.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]),
-    ...(unreadable ? [el('p', { class: 'muted small' },
-      `Transcripts that could not be read, so their sessions are missing here: ${count(unreadable)}.`)] : []));
+    ...(recent.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]), ...missing);
 }
 
-// These come first, until they're gone on with or you press Done. Opening one doesn't take it off.
+// The words in the search box, all of which a session must have somewhere.
+const searched = () => $('search').value.toLowerCase().split(/\s+/).filter(Boolean);
+
+// These come first, whatever the period.
+const isPinned = s => state.sessions.pinned.includes(s.id);
+
+// These come next, until they're gone on with or you press Done. Opening one doesn't take it off.
 const isUnfinished = s => state.sessions.unfinished.includes(s.id);
+
+// Sessions in full under a heading of their own, or nothing when there are none.
+function sessionList(title, list, withDone) {
+  return list.length ? [el('h2', {}, title),
+    el('section', { class: 'card' }, ...list.map(s => session(s, true, s.folder, withDone)))] : [];
+}
 
 // The agents that some sessions have at work, to follow what those are doing.
 function withAgents(list) {
@@ -709,29 +743,34 @@ function groupCard(key, list) {
 }
 
 // In full with what was asked and how the last reply ended, or only what it is.
-function session(s, full, folder) {
+function session(s, full, folder, withDone) {
   const [kind, mark] = SESSION_STATUS[s.status];
   const button = el('button', { type: 'button', ...(state.opening && { disabled: '' }) },
     state.opening === s.id ? 'Opening…' : 'Open');
   button.addEventListener('click', () => openSession(s));
   const done = el('button', { type: 'button', title: 'Take it off this list. It stays under Sessions below.' }, 'Done');
-  done.addEventListener('click', () => fetch(`/api/sessions/${encodeURIComponent(s.id)}/done`, { method: 'POST' }).then(load, load));
+  done.addEventListener('click', () => post(s, 'done').then(load, load));
+  const pin = el('button', { type: 'button', class: 'pin', title: isPinned(s) ? 'Unpin it' : 'Pin it to the top',
+    'aria-label': 'Pin', 'aria-pressed': isPinned(s) }, '📌');
+  pin.addEventListener('click', () => post(s, `pin?on=${!isPinned(s)}`).then(load, load));
   const about = [describe(s), s.tool + (s.account ? ` ${s.account}` : ''), s.model, folder, s.workingIn && `working in ${s.workingIn}`];
   return el('article', { class: 'session' },
     el('div', { class: 'head' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
       el('strong', { class: 'title' }, s.title ?? 'Untitled'),
-      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' }, button, isUnfinished(s) && done)),
+      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' }, button, withDone && done, pin)),
     el('p', { class: 'muted small' }, about.filter(Boolean).join(' · ')),
     full && s.asked && s.asked !== s.title && el('p', {}, el('span', { class: 'muted' }, 'You: '), s.asked),
     full && s.answer && el('p', {}, el('span', { class: 'muted' }, `${s.tool}: `), s.answer));
 }
+
+const post = (s, action) => fetch(`/api/sessions/${encodeURIComponent(s.id)}/${action}`, { method: 'POST' });
 
 async function openSession(s) {
   // One at a time, as VS Code gives a link to whichever window was last in front.
   Object.assign(state, { opening: s.id, problem: null });
   renderSessions();
   try {
-    const response = await fetch(`/api/sessions/${encodeURIComponent(s.id)}/open`, { method: 'POST' });
+    const response = await post(s, 'open');
     if (!response.ok) state.problem = (await response.json()).error.message;
   } catch (error) {
     state.problem = `Could not open the session: ${error.message}`;
@@ -764,6 +803,9 @@ async function get(url) {
   return response.json();
 }
 
+// A search goes through all sessions, however old.
+const sessionsUrl = () => searched().length ? '/api/sessions' : `/api/sessions?days=${state.days}`;
+
 async function load() {
   // Keep the last render on screen, dimmed, while new data loads.
   $('app').classList.add('loading');
@@ -775,8 +817,12 @@ async function load() {
   try {
     if (view === 'sessions') {
       loadPlans();
-      state.sessions = await get(`/api/sessions?days=${days}`);
-      if (state.view === view) renderSessions();
+      const url = sessionsUrl(), sessions = await get(url);
+      // Not what's wanted any more when a search has begun or ended since, or the period has changed.
+      if (url === sessionsUrl()) {
+        state.sessions = sessions;
+        if (state.view === view) renderSessions();
+      }
     } else {
       state.data = await get(`/api/dashboard?days=${days}`);
       if (state.view === view) render();
@@ -812,6 +858,12 @@ for (const choice of ['view', 'days', 'group'])
       localStorage.setItem(`herrick-${choice}`, state[choice]);
       load();
     });
+$('search').addEventListener('input', () => {
+  const begins = !$('lists').hidden && searched().length;
+  if (state.sessions) renderSessions();
+  // The older ones are read once, when a search begins.
+  if (begins) load();
+});
 $('check').addEventListener('click', async () => {
   const button = $('check');
   button.disabled = true;
