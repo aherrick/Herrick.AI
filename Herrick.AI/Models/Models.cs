@@ -133,7 +133,10 @@ public enum LimitUnit
 /// <param name="Remaining">How much is left, in <paramref name="Unit"/>.</param>
 /// <param name="Unit">What it counts.</param>
 /// <param name="ResetsAt">When it starts over, if the provider said.</param>
-public sealed partial record Limit(string Name, double Remaining, LimitUnit Unit, DateTimeOffset? ResetsAt = null)
+/// <param name="UsedUsd">What was used of it, paid overage included, when the provider counts it in money.</param>
+/// <param name="BudgetUsd">What it allows in all, when the provider counts it in money.</param>
+public sealed partial record Limit(string Name, double Remaining, LimitUnit Unit, DateTimeOffset? ResetsAt = null,
+    decimal? UsedUsd = null, decimal? BudgetUsd = null)
 {
     // Credits pay for overage. Running out of them does not close the plan's own windows.
     internal bool Exhausted => Unit != LimitUnit.Credits && Remaining <= 0;

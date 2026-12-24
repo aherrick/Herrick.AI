@@ -42,9 +42,13 @@ internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
             var premium = reply["result"]?["quotaSnapshots"]?["premium_interactions"];
             if (premium == null || (bool?)premium["isUnlimitedEntitlement"] == true ||
                 premium["remainingPercentage"].Double() is not { } left) return null;
+            // Usage-based billing counts AI credits, a cent each. Without it, these are numbers of requests.
+            decimal? Usd(double? credits) => (bool?)premium["tokenBasedBilling"] == true ? (decimal?)credits / 100 : null;
             // An account that allows paid overage keeps answering once the allowance runs out, and bills for it.
             return new([new("1-month", Math.Round(Math.Clamp(left, 0, 100), 2), LimitUnit.Percent,
-                Limit.ParseReset((string?)premium["resetDate"], call.Now))],
+                Limit.ParseReset((string?)premium["resetDate"], call.Now),
+                UsedUsd: Usd(premium["usedRequests"].Double() + (premium["overage"].Double() ?? 0)),
+                BudgetUsd: Usd(premium["entitlementRequests"].Double()))],
                 Overage: (bool?)premium["overageAllowedWithExhaustedQuota"] == true);
         }
         finally

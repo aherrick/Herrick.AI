@@ -43,9 +43,9 @@ public class CopilotTests : OfflineTest
         Assert.True(whole.Text == "Hello", "The same answer comes whole to QueryAsync");
 
         var limits = (await ai.GetAvailabilityAsync(refresh: true))[0].Limits;
-        Assert.True(limits is [{ Name: "1-month", Remaining: 42.7, Unit: LimitUnit.Percent }] &&
+        Assert.True(limits is [{ Name: "1-month", Remaining: 42.7, Unit: LimitUnit.Percent, UsedUsd: 229.2m, BudgetUsd: 400 }] &&
             limits[0].ResetsAt == new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero),
-            "The monthly allowance is read for free, and unlimited chat is left out");
+            "The monthly allowance is read for free, in dollars too, and unlimited chat is left out");
     }
 
     [Fact]
@@ -57,9 +57,10 @@ public class CopilotTests : OfflineTest
             new HerrickAI(new() { Copilot = Cli() }).QueryAsync("Say hello."));
         var overage = await new HerrickAI(new() { Copilot = new("test-model", "low", Cli: [new(FakeCli.Exe,
             AllowPayAsYouGo: true)]) }).QueryAsync("Say hello.");
-        Assert.True(plan.Attempts is [{ Status: "allowance exhausted", Skipped: true }] &&
+        Assert.True(plan.Attempts is [{ Status: "allowance exhausted", Skipped: true,
+                Limits: [{ UsedUsd: 402.5m, BudgetUsd: 400 }] }] &&
             overage.Attempts is [{ Status: "ok", PayAsYouGo: true }],
-            "A used-up plan waits, unless its paid overage is allowed, which bills");
+            "A used-up plan waits, unless its paid overage is allowed, which bills and counts as used");
     }
 
     [Fact]

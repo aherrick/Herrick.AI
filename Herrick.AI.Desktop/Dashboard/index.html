@@ -45,7 +45,11 @@
   #plans { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
   #plans .meters { margin-top: 12px; grid-template-columns: auto 1fr auto; }
   #plans .reset { grid-column: 1 / 4; }
-  .folder { margin-bottom: 12px; }
+  .folder { margin: 0 0 12px; }
+  .folder > summary { margin: -16px; padding: 16px; color: inherit; }
+  .folder > summary::before { content: "+"; width: 12px; text-align: center; font-size: 18px; line-height: 1; }
+  .folder[open] > summary::before { content: "−"; }
+  .folder .path { flex: 1; overflow-wrap: anywhere; }
   .session { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--grid); }
   .session:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
   .session .title { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
@@ -175,7 +179,7 @@ const $ = id => document.getElementById(id);
 const SLOTS = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
 const NS = 'http://www.w3.org/2000/svg';
 const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: Number(localStorage.getItem('herrick-days')) || 7,
-  data: null, sessions: null, opening: null, problem: null };
+  data: null, sessions: null, expanded: new Set(), opening: null, problem: null };
 
 // ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
 
@@ -344,7 +348,15 @@ function meter(limit) {
   }
   const left = Math.max(0, Math.min(100, limit.remaining));
   return [name, bar(left, `${limit.name}: ${percent(left)} left`),
-    el('span', { class: 'figure' }, `${percent(left)} left`), reset];
+    el('span', { class: 'figure' }, `${percent(left)} left`), limit.budgetUsd != null && money(limit), reset];
+}
+
+// In whole dollars, as Copilot works out what was used from a rounded percentage.
+function money({ usedUsd, budgetUsd }) {
+  const dollars = n => n.toLocaleString(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 0 });
+  const used = Math.round(usedUsd);
+  return el('span', { class: 'reset' },
+    `${dollars(used)} used of ${dollars(budgetUsd)} budget, ${dollars(Math.max(0, budgetUsd - used))} left`);
 }
 
 // ---- Usage tiles ----
@@ -632,13 +644,27 @@ function renderSessions() {
     ...(left.length ? [el('h2', {}, `Not picked up since the restart at ${when(restartedAt)}`),
       el('section', { class: 'card' }, ...left.map(s => session(s, true, s.folder)))] : []),
     el('h2', {}, 'By folder'),
-    ...[...folders.values()].map(list => el('section', { class: 'card folder' },
-      el('div', { class: 'head' }, el('h3', {}, list[0].folder.split('\\').filter(Boolean).at(-1)),
-        el('span', { class: 'muted small' }, list[0].folder)),
-      ...list.map((s, i) => session(s, i === 0 || s.isOpen)))),
+    ...[...folders].map(([key, list]) => folderCard(key, list)),
     ...(sessions.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]),
     ...(unreadable ? [el('p', { class: 'muted small' },
       `Transcripts that could not be read, so their sessions are missing here: ${count(unreadable)}.`)] : []));
+}
+
+// Collapsed until it's clicked, so its row says what is open in it.
+function folderCard(key, list) {
+  const working = list.filter(s => s.status === 'working').length;
+  const waiting = list.filter(s => s.isOpen && s.status !== 'working').length;
+  const open = Object.entries({ working, waiting }).filter(([, n]) => n > 0).flatMap(([status, n]) => {
+    const [kind, mark] = SESSION_STATUS[status];
+    return [el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), el('span', { class: 'small' }, `${n} ${status}`)];
+  });
+  const card = el('details', { class: 'card folder', ...(state.expanded.has(key) && { open: '' }) },
+    el('summary', { class: 'head' }, el('h3', {}, list[0].folder.split('\\').filter(Boolean).at(-1)),
+      el('span', { class: 'path muted small' }, list[0].folder), ...open,
+      el('span', { class: 'muted small' }, `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${when(list[0].lastActive)}`)),
+    ...list.map((s, i) => session(s, i === 0 || s.isOpen)));
+  card.addEventListener('toggle', () => state.expanded[card.open ? 'add' : 'delete'](key));
+  return card;
 }
 
 // In full with what was asked and how the last reply ended, or only what it is.

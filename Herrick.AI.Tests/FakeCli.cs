@@ -228,7 +228,8 @@ static class FakeCli
                 chat = new { isUnlimitedEntitlement = true, remainingPercentage = 100 },
                 premium_interactions = new { isUnlimitedEntitlement = false, entitlementRequests = 40000,
                     usedRequests = exhausted ? 40000 : 22920, remainingPercentage = exhausted ? 0 : 42.7,
-                    overageAllowedWithExhaustedQuota = true, resetDate = "2027-01-01T00:00:00.000Z" }
+                    overage = exhausted ? 250 : 0, overageAllowedWithExhaustedQuota = true, tokenBasedBilling = true,
+                    resetDate = "2027-01-01T00:00:00.000Z" }
             } } }
         })
         {
