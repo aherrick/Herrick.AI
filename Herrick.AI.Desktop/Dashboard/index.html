@@ -57,12 +57,13 @@
   .session { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--grid); }
   .session:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
   .session .title, .group .path { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
+  #plans .path { overflow-wrap: anywhere; }
   .session p { margin: 4px 0 0; overflow-wrap: anywhere; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   #lists > .head { margin: 32px 0 12px; }
   .head h2 { margin: 0; }
   .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
-  .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
+  .badge { display: inline-grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
   .badge.good { background: var(--good); }
   .badge.warning { background: var(--warning); color: #0b0b0b; }
   .badge.off { background: var(--axis); color: var(--ink); }
@@ -356,16 +357,17 @@ function bar(share, label) {
     'aria-valuenow': Math.round(share), 'aria-label': label }, el('span', { style: `width:${share}%` }));
 }
 
-// A monthly budget: what is left of it, from what this app has spent since the budget month began.
-function budget(c) {
+// A monthly budget: what is left of it, from what this app has spent since the budget month began. Or the API credit that a
+// Claude plan includes each month, worked out the same way, though only about right.
+function budget(c, name = 'Budget', about = '') {
   const left = Math.max(0, c.monthlyBudget - c.spentThisMonth);
   const share = c.monthlyBudget > 0 ? 100 * left / c.monthlyBudget : 0;
   const date = iso => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
   return el('div', { class: 'meters' },
-    el('span', { class: 'name' }, 'Budget'),
-    bar(share, `Monthly budget: ${usd(left)} of ${usd(c.monthlyBudget)} left`),
+    el('span', { class: 'name' }, name),
+    bar(share, `${name}: ${usd(left)} of ${usd(c.monthlyBudget)} left`),
     el('span', { class: 'figure' }, `${usd(left)} left`),
-    el('span', { class: 'reset muted' }, `${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent since `
+    el('span', { class: 'reset muted' }, `${about}${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent since `
       + `${date(c.budgetMonthStart)}, renews ${date(c.budgetResetsAt)}.`));
 }
 
@@ -646,9 +648,14 @@ function renderPlans({ plans, checkedAt }) {
   $('checked').textContent = `Allowances checked ${when(checkedAt)}`;
   $('plans').replaceChildren(...plans.map(p => el('article', { class: 'card' },
     el('div', { class: 'head' }, el('strong', {}, p.tool), el('span', { class: 'muted' }, p.account)),
+    p.login && el('div', { class: 'muted small path' }, [p.login.email, p.login.plan].filter(Boolean).join(' · ')),
+    p.sameAs && el('div', { class: 'status' }, el('span', { class: 'badge warning', 'aria-hidden': 'true' }, '!'),
+      `Same login as ${p.sameAs}`),
     p.limits.length
       ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter))
-      : el('p', { class: 'muted small' }, 'No allowance reported. Check that it is installed and signed in.'))));
+      : el('p', { class: 'muted small' }, 'No allowance reported. Check that it is installed and signed in.'),
+    p.apiCredit && (p.apiCredit.error
+      ? el('p', { class: 'muted small path' }, `API credit: ${p.apiCredit.error}`) : budget(p.apiCredit, 'API credit', 'About ')))));
 }
 
 const SESSION_STATUS = {
@@ -659,7 +666,8 @@ const SESSION_STATUS = {
   'cut off': ['warning', '!', 'Cut off partway through'],
   'limit': ['warning', '!', "Stopped at the plan's limit"],
   'stopped': ['off', '–', 'Stopped by you'],
-  'error': ['warning', '!', 'Stopped by an error']
+  'error': ['warning', '!', 'Stopped by an error'],
+  'done': ['off', '✓', 'Done']
 };
 
 function renderSessions() {
@@ -699,6 +707,9 @@ const isPinned = s => state.sessions.pinned.includes(s.id);
 // These come next, until they're gone on with or you press Done. Opening one doesn't take it off.
 const isUnfinished = s => state.sessions.unfinished.includes(s.id);
 
+// Once you're done with one, how it ended doesn't call for attention any more.
+const statusOf = s => state.sessions.done.includes(s.id) ? 'done' : s.status;
+
 // Sessions in full under a heading of their own, or nothing when there are none.
 function sessionList(title, list, withDone) {
   return list.length ? [el('h2', {}, title),
@@ -715,6 +726,7 @@ function withAgents(list) {
 // used up the plan again since then.
 function describe(s) {
   const [kind, , text] = SESSION_STATUS[s.status];
+  if (statusOf(s) === 'done') return `Done (${text.toLowerCase()})`;
   if (s.status === 'limit') {
     const plan = state.plans.find(p => p.tool === s.tool && p.account === s.account);
     const usedUp = plan?.limits.filter(l => l.remaining <= 0 && !l.name.includes(' ')) ?? [];
@@ -729,7 +741,7 @@ function describe(s) {
 function groupCard(key, list) {
   const byTime = state.group === 'time';
   // Codex doesn't say which of its sessions are open, but one that is working is.
-  const open = Object.groupBy(list.filter(s => s.isOpen || s.status === 'working'), s => s.status);
+  const open = Object.groupBy(list.filter(s => s.isOpen || s.status === 'working'), statusOf);
   const card = el('details', { class: 'card group', ...(state.expanded.has(key) && { open: '' }) },
     el('summary', { class: 'head' }, el('h3', {}, byTime ? key : list[0].folder.split('\\').filter(Boolean).at(-1)),
       el('span', { class: 'path muted small' }, !byTime && list[0].folder),
@@ -744,10 +756,16 @@ function groupCard(key, list) {
 
 // In full with what was asked and how the last reply ended, or only what it is.
 function session(s, full, folder, withDone) {
-  const [kind, mark] = SESSION_STATUS[s.status];
-  const button = el('button', { type: 'button', ...(state.opening && { disabled: '' }) },
-    state.opening === s.id ? 'Opening…' : 'Open');
-  button.addEventListener('click', () => openSession(s));
+  const [kind, mark] = SESSION_STATUS[statusOf(s)];
+  const button = (text, account) => {
+    const open = el('button', { type: 'button', ...(state.opening && { disabled: '' }),
+      ...(account && { title: `Moves it to the Claude account ${account}, to go on with it there.` }) }, text);
+    open.addEventListener('click', () => openSession(s, account));
+    return open;
+  };
+  // Claude's other accounts, unless it's at work.
+  const others = full && s.tool === 'Claude' && !['working', 'waiting'].includes(s.status)
+    ? state.plans.filter(p => p.tool === 'Claude' && p.account !== s.account) : [];
   const done = el('button', { type: 'button', title: 'Take it off this list. It stays under Sessions below.' }, 'Done');
   done.addEventListener('click', () => post(s, 'done').then(load, load));
   const pin = el('button', { type: 'button', class: 'pin', title: isPinned(s) ? 'Unpin it' : 'Pin it to the top',
@@ -757,7 +775,9 @@ function session(s, full, folder, withDone) {
   return el('article', { class: 'session' },
     el('div', { class: 'head' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
       el('strong', { class: 'title' }, s.title ?? 'Untitled'),
-      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' }, button, withDone && done, pin)),
+      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' },
+        button(state.opening === s.id ? 'Opening…' : 'Open'), ...others.map(p => button(`Open on ${p.account}`, p.account)),
+        withDone && done, pin)),
     el('p', { class: 'muted small' }, about.filter(Boolean).join(' · ')),
     full && s.asked && s.asked !== s.title && el('p', {}, el('span', { class: 'muted' }, 'You: '), s.asked),
     full && s.answer && el('p', {}, el('span', { class: 'muted' }, `${s.tool}: `), s.answer));
@@ -765,12 +785,12 @@ function session(s, full, folder, withDone) {
 
 const post = (s, action) => fetch(`/api/sessions/${encodeURIComponent(s.id)}/${action}`, { method: 'POST' });
 
-async function openSession(s) {
+async function openSession(s, account) {
   // One at a time, as VS Code gives a link to whichever window was last in front.
   Object.assign(state, { opening: s.id, problem: null });
   renderSessions();
   try {
-    const response = await post(s, 'open');
+    const response = await post(s, account ? `open?account=${encodeURIComponent(account)}` : 'open');
     if (!response.ok) state.problem = (await response.json()).error.message;
   } catch (error) {
     state.problem = `Could not open the session: ${error.message}`;

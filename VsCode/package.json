@@ -1,0 +1,17 @@
+{
+  "name": "herrick-ai",
+  "displayName": "Herrick.AI",
+  "description": "Chooses which Claude account a window uses, and opens sessions from Herrick.AI's dashboard on theirs.",
+  "version": "1.0.0",
+  "publisher": "aherrick",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/aherrick/Herrick.AI.git" },
+  "engines": { "vscode": "^1.94.0" },
+  "main": "extension.js",
+  "activationEvents": ["*"],
+  "contributes": {
+    "commands": [
+      { "command": "herrick-ai.switchAccount", "title": "Switch Claude Account", "category": "Herrick.AI" }
+    ]
+  }
+}

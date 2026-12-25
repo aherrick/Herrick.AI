@@ -20,11 +20,11 @@ static class SessionEndpoints
             var (sessions, unreadable) = Sessions.Since(days is { } last
                 ? DateTimeOffset.UtcNow.AddDays(-Math.Clamp(last, 1, 365)) : DateTimeOffset.UnixEpoch, pinned);
             var done = db.DoneSessions();
+            // One that was gone on with since you were done with it can be on the list again.
+            var unfinished = sessions.Where(IsUnfinished).ToLookup(s => done.GetValueOrDefault(s.Id) > s.LastActive, s => s.Id);
             return Results.Json(new
             {
-                sessions, unreadable, Sessions.RestartedAt, pinned,
-                // One that was gone on with since you were done with it can be on the list again.
-                unfinished = sessions.Where(s => IsUnfinished(s) && done.GetValueOrDefault(s.Id) <= s.LastActive).Select(s => s.Id)
+                sessions, unreadable, Sessions.RestartedAt, pinned, unfinished = unfinished[false], done = unfinished[true]
             });
         });
         app.MapGet("/api/plans", async (Plans plans, bool? refresh) =>
@@ -32,10 +32,11 @@ static class SessionEndpoints
             var (latest, checkedAt) = await plans.Read(refresh == true);
             return Results.Json(new { plans = latest, checkedAt });
         });
-        app.MapPost("/api/sessions/{id}/open", async (string id) =>
+        // On its own Claude account, or on another one that it then moves to.
+        app.MapPost("/api/sessions/{id}/open", async (string id, string? account) =>
         {
             var session = Sessions.Since(DateTimeOffset.UtcNow, id).Sessions.FirstOrDefault(s => s.Id == id);
-            var problem = session == null ? "That session isn't there any more." : await VsCode.Open(session);
+            var problem = session == null ? "That session isn't there any more." : await VsCode.Open(session, account);
             return problem == null ? Results.NoContent() : Results.BadRequest(new { error = new { message = problem } });
         });
         app.MapPost("/api/sessions/{id}/done", (UsageDb db, string id) =>

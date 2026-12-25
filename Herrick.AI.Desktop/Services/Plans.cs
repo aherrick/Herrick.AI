@@ -8,7 +8,11 @@ namespace Herrick.AI.Desktop.Services;
 /// <param name="Tool">"Claude", "Codex" or "Copilot".</param>
 /// <param name="Account">The Claude account, or null for Codex and Copilot.</param>
 /// <param name="Limits">Empty when it isn't installed or signed in, or didn't answer.</param>
-sealed record Plan(string Tool, string? Account, IReadOnlyList<Limit> Limits);
+/// <param name="Login">Who the Claude account is signed in as, and its plan.</param>
+/// <param name="SameAs">The Claude account before it with the same login, if there is one. They share one allowance.</param>
+/// <param name="ApiCredit">The API credit that comes with the Claude plan, when there's a key to read what was spent.</param>
+sealed record Plan(string Tool, string? Account, IReadOnlyList<Limit> Limits, ClaudeLogin? Login = null, string? SameAs = null,
+    ApiCredit? ApiCredit = null);
 
 /// <summary>
 /// What's left on each plan that the coding sessions here use, whether or not an app sends prompts to it. The checks are
@@ -57,6 +61,7 @@ sealed class Plans(DesktopOptions options)
             WorkingDirectory = options.Folder, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
         };
         start.Environment["CLAUDE_CONFIG_DIR"] = account.Home;
+        var credit = ApiCredit.Read(account);
         using var process = new Process { StartInfo = start };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var answer = "";
@@ -77,10 +82,20 @@ sealed class Plans(DesktopOptions options)
         catch (Exception e) when (e is Win32Exception or IOException)
         {
         }
-        var limits = answer.Split('\n').Select(line => Sessions.Parse(line)?["response"]?["response"]?["rate_limits"]?["limits"])
-            .OfType<JsonArray>().FirstOrDefault();
-        return new Plan("Claude", account.Name, [.. (limits ?? []).OfType<JsonNode>().Select(Window)]);
+        var usage = answer.Split('\n').Select(line => Sessions.Parse(line)?["response"]?["response"]?["rate_limits"])
+            .OfType<JsonNode>().FirstOrDefault();
+        return new Plan("Claude", account.Name,
+            [.. (usage?["limits"] as JsonArray ?? []).OfType<JsonNode>().Select(Window), .. Credits(usage)],
+            account.Login, account.SameAs, await credit);
     }
+
+    // The credits you can buy to go on with once the plan runs out. Claude Code always says when they're used up, but how
+    // many are left only sometimes.
+    static Limit[] Credits(JsonNode? usage) =>
+        (string?)usage?["extra_usage"]?["disabled_reason"] == "out_of_credits" ? [new("usage credits", 0, LimitUnit.Credits)]
+        : usage?["spend"]?["balance"] is JsonObject balance && (double?)balance["amount_minor"] is { } left
+            ? [new("usage credits", left / Math.Pow(10, (int?)balance["exponent"] ?? 0), LimitUnit.Credits)]
+        : [];
 
     // Named as Herrick.AI names every plan's windows: 5-hour, 7-day, and 7-day opus for one model's week.
     static Limit Window(JsonNode limit)

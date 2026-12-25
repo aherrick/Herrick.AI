@@ -181,7 +181,17 @@ var ai = new HerrickDesktop("my-app");
 
 The dashboard's **Sessions** view shows what's left on each plan, then every Claude Code, Codex and Copilot session on this PC, by folder or by how long ago it was active. What's unfinished comes first: sessions that wait for you, were cut off, such as by a restart, or were stopped by a limit or an error. Each stays there until you go on with it or press **Done**. Pin a session to keep it above all others, and use the search box to find any session, however old. A notification says when Claude or Copilot waits for you, and when a limit or an error stops Claude.
 
-**Open** goes back to a session in VS Code. If you keep several Claude accounts with the [Multi-Account Switcher](https://marketplace.visualstudio.com/items?itemName=kahuecosta.claude-code-multi-account) extension, it switches the window to the session's account first.
+**Open** goes back to a session in VS Code.
+
+### Several Claude accounts
+
+The Sessions view shows every Claude account you've signed in to with [a folder of its own](#more-than-one-account), in `~/.claude-accounts/work` or `~/.claude-work`, each with its login, its plan and what's left. The first **Open** then adds Herrick.AI's extension to VS Code, which asks once whether it may open links. The extension shows in the status bar which account a window uses. Click that to use another one, without reloading: new sessions start on it, and those already open stay on theirs. It takes the place of the Multi-Account Switcher extension, so uninstall that if you have it.
+
+When a plan runs out, **Open on work** goes on with a session on another account. The session moves there, and you can move it back the same way.
+
+Signing in takes the login that claude.ai has in your browser, so two accounts can end up with the same one. A notification tells you when they do. Switch accounts on claude.ai, then sign in again.
+
+A Max or Ultra plan includes [API credit](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) each month. To see about how much is left, make an [Admin API key](https://platform.claude.com/docs/en/manage-claude/admin-api-keys) in the Claude Console organization it goes to, and put it in the environment variable `HERRICK_AI_CLAUDE_ADMIN_KEY`, or `HERRICK_AI_CLAUDE_ADMIN_KEY_WORK` for the account in the folder `work`. Anthropic reports what was spent some hours late, and shows the exact credit only on the Console's [Billing page](https://platform.claude.com/spending/billing).
 
 The Desktop has no settings of its own: your app's `ai.json` goes with every prompt. For settings in C#, use `new HerrickDesktop("my-app", settings)`.
 

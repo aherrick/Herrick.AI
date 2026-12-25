@@ -22,6 +22,7 @@
   <ItemGroup>
     <EmbeddedResource Include="../assets/icon.ico" LogicalName="icon.ico" />
     <EmbeddedResource Include="Dashboard/index.html" LogicalName="dashboard.html" />
+    <EmbeddedResource Include="../VsCode/*" LogicalName="VsCode/%(Filename)%(Extension)" />
     <None Update="appsettings.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

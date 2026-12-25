@@ -7,7 +7,7 @@ namespace Herrick.AI.Desktop;
 
 /// <summary>
 /// The tray icon. Click it for the dashboard; right-click for the version, to start with Windows, update or exit. It also
-/// says when a coding session needs you.
+/// says when a coding session needs you, and when two Claude accounts have the same login.
 /// </summary>
 sealed class Tray : ApplicationContext
 {
@@ -44,6 +44,7 @@ sealed class Tray : ApplicationContext
     async Task WatchSessions()
     {
         IReadOnlyList<Session>? known = null;
+        string? shared = null;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         do
         {
@@ -55,6 +56,16 @@ sealed class Tray : ApplicationContext
                 // What needed you before the app started isn't news.
                 Tell([.. needing.ExceptBy((known ?? needing).Select(s => (s.Id, s.LastActive)), s => (s.Id, s.LastActive))]);
                 known = needing;
+                // Signing in takes whichever login the browser has, so it's easily the same one twice. Even one from before the
+                // app started is news, as it halves what you have.
+                var sharing = ClaudeAccount.All().FirstOrDefault(account => account.SameAs != null);
+                if (sharing?.Name is { } name && name != shared)
+                {
+                    icon.ShowBalloonTip(5000, $"Claude accounts {sharing.SameAs} and {name} have the same login",
+                        $"Both are {sharing.Login?.Email}, so they share one allowance. Sign in to {name} with your other login.",
+                        ToolTipIcon.Warning);
+                }
+                shared = sharing?.Name;
             }
             // The files are other programs', which can be writing to them. The next check comes soon.
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

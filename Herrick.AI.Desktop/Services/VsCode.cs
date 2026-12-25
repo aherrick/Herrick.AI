@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Microsoft.Win32;
@@ -11,14 +12,16 @@ namespace Herrick.AI.Desktop.Services;
 /// </summary>
 static class VsCode
 {
-    // The Multi-Account Switcher extension. VS Code keeps the account chosen in a window with that window's own state.
-    const string Switcher = "kahuecosta.claude-code-multi-account";
-    const string SwitcherDefault = "__default__";
+    // Herrick.AI's own extension, in the VsCode folder of its repository. It chooses the Claude account a window uses.
+    const string Extension = "aherrick.herrick-ai";
 
     static readonly string AppData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-    /// <summary>Goes back to a session. Returns why it couldn't, or null when it did.</summary>
-    public static async Task<string?> Open(Session session)
+    /// <summary>
+    /// Goes back to a session, or goes on with one of Claude's on another account, which it then moves to. Returns why it
+    /// couldn't, or null when it did.
+    /// </summary>
+    public static async Task<string?> Open(Session session, string? account = null)
     {
         if (!Directory.Exists(session.Folder))
         {
@@ -51,21 +54,17 @@ static class VsCode
             Follow($"openai.chatgpt/local/{session.Id}");
             return null;
         }
-        // An open session keeps the account it was opened with, whichever one its window uses by now.
-        if (!session.IsOpen && AccountIn(user, session.Folder) != session.Account)
+        if (session.Account is not { } from || ClaudeAccount.All().Count == 1)
         {
-            // The switcher asks in VS Code before it switches, as any web page could send it this link.
-            Follow($"{Switcher}/switch?account=" +
-                Uri.EscapeDataString(session.Account is null or ClaudeAccount.Default ? SwitcherDefault : session.Account));
-            if (!await Until(() => AccountIn(user, session.Folder) == session.Account, seconds: 90))
-            {
-                return $"The session belongs to the Claude account {session.Account}, and its window still uses another, so " +
-                    "it wasn't opened. Try again, and choose Continue when VS Code asks to switch.";
-            }
-            // It saves the choice just before the window starts to use it.
-            await Task.Delay(2000);
+            Follow($"anthropic.claude-code/open?session={session.Id}");
+            return null;
         }
-        Follow($"anthropic.claude-code/open?session={session.Id}");
+        if (!await Install(scheme, exe))
+        {
+            return "VS Code didn't take Herrick.AI's extension, which opens a session on its Claude account.";
+        }
+        Follow($"{Extension}/open?session={session.Id}&from={Uri.EscapeDataString(from)}" +
+            $"&account={Uri.EscapeDataString(account ?? from)}");
         return null;
 
         void Follow(string link) => Run(exe, "--open-url", "--", $"{scheme}://{link}");
@@ -105,19 +104,40 @@ static class VsCode
             window["workspaceFolders"] is JsonArray folders &&
             folders.Any(open => Sessions.IsSameFolder((string?)open, folder)));
 
-    // The Claude account that a folder's window uses: the one chosen in the switcher, or else the usual one.
-    static string AccountIn(string user, string folder)
+    // Installs Herrick.AI's extension, unless this version is there already. VS Code takes one as a zip, with its files in a
+    // folder named extension.
+    static async Task<bool> Install(string scheme, string exe)
     {
-        // A folder that was deleted and made again has a state for each time. The current one is in use.
-        var state = new DirectoryInfo(Path.Combine(user, "workspaceStorage"))
-            .EnumerateFiles("state.vscdb", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 1 })
-            .Where(file => (string?)Sessions.ReadJson(Path.Combine(file.DirectoryName ?? "", "workspace.json"))?["folder"]
-                is { } uri && uri.StartsWith("file:///", StringComparison.Ordinal) &&
-                Sessions.IsSameFolder(Uri.UnescapeDataString(uri["file:///".Length..]).Replace('/', '\\'), folder))
-            .MaxBy(file => file.LastWriteTimeUtc);
-        return state != null && Query(state.FullName, "SELECT value FROM ItemTable WHERE key = $value", Switcher) is { } saved &&
-            (string?)Sessions.Parse(saved)?["selectedAccount"] is { } chosen && chosen != SwitcherDefault
-                ? chosen : ClaudeAccount.Default;
+        using var manifest = Open("package.json");
+        var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), $".{scheme}",
+            "extensions", $"{Extension}-{JsonNode.Parse(manifest)?["version"]}");
+        if (Directory.Exists(installed))
+        {
+            return true;
+        }
+        var package = Path.Combine(Path.GetTempPath(), "herrick-ai.vsix");
+        using (var zip = new ZipArchive(File.Create(package), ZipArchiveMode.Create))
+        {
+            foreach (var name in (string[])["package.json", "extension.js"])
+            {
+                using var file = Open(name);
+                using var entry = zip.CreateEntry("extension/" + name).Open();
+                file.CopyTo(entry);
+            }
+        }
+        // code.cmd, or code-insiders.cmd.
+        var cli = Path.Combine(Path.GetDirectoryName(exe) ?? "", "bin", scheme.Replace("vscode", "code") + ".cmd");
+        using var process = Process.Start(new ProcessStartInfo(cli, ["--install-extension", package]) { CreateNoWindow = true });
+        if (!await Until(() => Directory.Exists(installed), seconds: 30))
+        {
+            return false;
+        }
+        // The windows that are open start to use it a moment later.
+        await Task.Delay(3000);
+        return true;
+
+        static Stream Open(string name) => typeof(VsCode).Assembly.GetManifestResourceStream("VsCode/" + name)
+            ?? throw new InvalidOperationException("The VS Code extension is missing from the build.");
     }
 
     // VS Code gives each Copilot chat an id of its own, and keeps the one that Copilot's transcript has along with it.

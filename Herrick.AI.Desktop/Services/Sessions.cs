@@ -9,7 +9,7 @@ using System.Text.RegularExpressions;
 namespace Herrick.AI.Desktop.Services;
 
 /// <summary>A conversation with a coding agent on this PC.</summary>
-/// <param name="Conversation">The same in every copy of it, which the account switcher makes in other accounts.</param>
+/// <param name="Conversation">The same in every copy of it that another tool made in another account.</param>
 /// <param name="Tool">"Claude", "Codex" or "Copilot".</param>
 /// <param name="Account">The Claude account it belongs to, or null for Codex and Copilot.</param>
 /// <param name="Folder">The folder it was started in, which is where to go back to it.</param>
@@ -60,8 +60,8 @@ static partial class Sessions
         Read(Path.Combine(User, ".codex", "sessions"), "rollout-*.jsonl", 3, path => Codex(path, titles));
         Read(Path.Combine(User, ".copilot", "session-state"), "events.jsonl", 1, Copilot);
 
-        // The switcher copies a conversation to go on with it in another account, so only the account with the newest
-        // copy has all of it.
+        // The Multi-Account Switcher extension copies a conversation to go on with it in another account, so only the account
+        // with the newest copy has all of it.
         var current = found.GroupBy(session => session.Conversation).SelectMany(copies =>
         {
             var account = copies.MaxBy(copy => copy.LastActive)?.Account;
