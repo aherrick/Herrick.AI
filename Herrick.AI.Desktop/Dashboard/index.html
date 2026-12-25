@@ -61,6 +61,7 @@
   .session p { margin: 4px 0 0; overflow-wrap: anywhere; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   #lists > .head { margin: 32px 0 12px; }
+  #lists > .head > :last-child { margin-left: auto; }
   .head h2 { margin: 0; }
   .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
   .badge { display: inline-grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
@@ -148,6 +149,10 @@
         <div class="range" role="group" aria-label="Group by">
           <button type="button" data-group="folder">By folder</button>
           <button type="button" data-group="time">By time</button>
+        </div>
+        <div class="range">
+          <button type="button" id="collapse">Collapse all</button>
+          <button type="button" id="show">Show all</button>
         </div>
       </div>
       <div id="groups"></div>
@@ -878,6 +883,10 @@ for (const choice of ['view', 'days', 'group'])
       localStorage.setItem(`herrick-${choice}`, state[choice]);
       load();
     });
+for (const id of ['collapse', 'show'])
+  $(id).addEventListener('click', () => {
+    for (const card of $('groups').querySelectorAll('.group')) card.open = id === 'show';
+  });
 $('search').addEventListener('input', () => {
   const begins = !$('lists').hidden && searched().length;
   if (state.sessions) renderSessions();
