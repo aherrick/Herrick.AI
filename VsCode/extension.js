@@ -33,6 +33,26 @@ function use(account) {
   }
   context.workspaceState.update("account", account);
   status.text = `$(account) Claude: ${account}`;
+  describe();
+}
+
+// What Herrick.AI's app knows of each Claude account: its login, and what's left on its plan. Nothing when it isn't running.
+const plans = () => fetch("http://localhost:7341/api/plans").then(response => response.json())
+  .then(({ plans }) => Object.fromEntries(plans.filter(plan => plan.tool === "Claude").map(plan => [plan.account, plan])))
+  .catch(() => ({}));
+
+// The plan's own limits, such as 5-hour and 7-day. One model's, such as 7-day opus, are left out to keep it short.
+const limits = plan => plan?.limits.filter(({ name }) => !name.includes(" ")) ?? [];
+
+// Shows who the account is and what's left on it when you point at the status bar item.
+async function describe() {
+  const plan = (await plans())[current()];
+  const day = time => new Date(time).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+  status.tooltip = plan ? [
+    [plan.login?.email, plan.login?.plan].filter(Boolean).join(" · "),
+    ...limits(plan).map(limit => `${limit.name}: ${Math.round(limit.remaining)}% left${limit.resetsAt ? `, resets ${day(limit.resetsAt)}` : ""}`),
+    plan.sameAs && `⚠ Same login as ${plan.sameAs}`
+  ].filter(Boolean).join("\n") : status.name;
 }
 
 // Claude Code goes on showing the account from before until this setting of its own changes, so it does, for a moment.
@@ -56,7 +76,14 @@ async function open(session, from, account) {
       vscode.window.showWarningMessage(`Still running on ${running.account}. Close “${running.name}” first.`);
       return;
     }
-    const to = path.join(accounts()[account], "projects", path.basename(path.dirname(file)), path.basename(file));
+    const project = path.join("projects", path.basename(path.dirname(file)));
+    // Its helpers' transcripts, its large outputs, and the file versions that rewinding goes back to. They're copied, as the
+    // conversation can name them by their path.
+    for (const extra of [path.join(project, session), path.join("file-history", session)]) {
+      const source = path.join(accounts()[from], extra);
+      if (fs.existsSync(source)) await fs.promises.cp(source, path.join(accounts()[account], extra), { recursive: true });
+    }
+    const to = path.join(accounts()[account], project, path.basename(file));
     fs.mkdirSync(path.dirname(to), { recursive: true });
     // An older copy can be there, as the Multi-Account Switcher extension made them. It's kept beside this one.
     if (fs.existsSync(to)) fs.renameSync(to, `${to}.${Date.now()}.old`);
@@ -95,13 +122,10 @@ function sessions() {
 
 // The other accounts, each with what Herrick.AI says is left on it, and the sessions open here that can move to it.
 async function choices() {
-  const { plans } = await fetch("http://localhost:7341/api/plans").then(response => response.json())
-    .catch(() => ({ plans: [] }));
-  const planOf = account => plans.find(plan => plan.tool === "Claude" && plan.account === account);
+  const known = await plans();
   return Object.keys(accounts()).filter(account => account !== current()).flatMap(account => {
-    const plan = planOf(account), isSame = plan?.sameAs === current() || planOf(current())?.sameAs === account;
-    const left = plan?.limits.filter(limit => limit.unit === "Percent")
-      .map(limit => `${limit.name} ${Math.round(limit.remaining)}% left`) ?? [];
+    const plan = known[account], isSame = plan?.sameAs === current() || known[current()]?.sameAs === account;
+    const left = limits(plan).map(limit => `${limit.name} ${Math.round(limit.remaining)}% left`);
     return [
       { label: `Use ${account}`, account,
         description: [plan?.login?.email, isSame && "the same login as now", ...left].filter(Boolean).join(" · ") },
@@ -134,5 +158,6 @@ exports.activate = extension => {
   use(Object.hasOwn(accounts(), saved) ? saved : current());
   if (Object.keys(accounts()).length > 1) status.show();
   context.subscriptions.push(status, vscode.commands.registerCommand("herrick-ai.switchAccount", pick),
-    vscode.window.registerUriHandler({ handleUri }));
+    vscode.window.registerUriHandler({ handleUri }),
+    vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) describe(); }));
 };
