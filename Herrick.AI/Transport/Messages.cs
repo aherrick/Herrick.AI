@@ -4,8 +4,10 @@ namespace Herrick.AI;
 
 internal sealed record Reply(string Text, string? Model = null, Usage? Usage = null, IReadOnlyList<Limit>? Limits = null);
 
-/// <summary>Allowances read by a free check, and whether the account pays for overage once they run out.</summary>
-internal sealed record Quota(IReadOnlyList<Limit> Limits, bool Overage = false);
+/// <summary>
+/// Allowances read by a free check, whether the account pays for overage once they run out, and the resets saved up on it.
+/// </summary>
+internal sealed record Quota(IReadOnlyList<Limit> Limits, bool Overage = false, SavedResets? Resets = null);
 
 /// <summary>A connection declined or failed this attempt. The client moves on to the next one.</summary>
 /// <param name="reason">The attempt's status.</param>

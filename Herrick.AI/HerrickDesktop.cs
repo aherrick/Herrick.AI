@@ -87,7 +87,7 @@ public sealed class HerrickDesktop : HerrickClient
                     MonthlyBudget: c.MonthlyBudget, ReservePercent: c.ReservePercent, BudgetResetsOn: c.BudgetResetsOn ?? 1)
                     { Id = c.Id },
                 c.Status, c.RetryAt, c.Limits ?? [], c.CheckedAt, c.MonthlyBudget == null ? null : c.SpentThisMonth,
-                c.MonthlyBudget == null ? null : c.BudgetResetsAt))];
+                c.MonthlyBudget == null ? null : c.BudgetResetsAt, c.Resets))];
         }
     }
 
@@ -102,7 +102,7 @@ public sealed class HerrickDesktop : HerrickClient
     sealed record Reading(string Id, string Provider, string Mode, string Model, string? Effort, bool AllowPayAsYouGo,
         int ReservePercent, Price? Price, decimal? MonthlyBudget, string Status, DateTimeOffset? RetryAt,
         DateTimeOffset? CheckedAt, IReadOnlyList<Limit>? Limits, decimal? SpentThisMonth, int? BudgetResetsOn,
-        DateTimeOffset? BudgetResetsAt);
+        DateTimeOffset? BudgetResetsAt, SavedResets? Resets);
 
     // With a stream, the Desktop sends the answer as it is written.
     private protected override async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, Action<string>? stream,

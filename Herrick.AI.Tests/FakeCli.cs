@@ -55,7 +55,11 @@ static class FakeCli
                     primary = new { usedPercent = exhausted || credits ? 100 : 25, windowDurationMins = 300, resetsAt = 2000000000 },
                     secondary = new { usedPercent = exhausted ? 100 : 1, windowDurationMins = 10080, resetsAt = 2000100000 },
                     credits = new { hasCredits = credits, unlimited = false, balance = credits ? "10" : "0" } },
-                rateLimitResetCredits = new { availableCount = 2 }
+                rateLimitResetCredits = new { availableCount = 2, credits = new[]
+                {
+                    new { status = "redeemed", expiresAt = 1900000000 }, new { status = "available", expiresAt = 2000300000 },
+                    new { status = "available", expiresAt = 2000200000 }
+                } }
             } }));
             await Console.In.ReadToEndAsync();
             return 0;

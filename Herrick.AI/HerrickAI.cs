@@ -99,7 +99,7 @@ public sealed class HerrickAI : HerrickClient
         return [.. connections.Select(c => new Availability(c.Route, Unavailable(c) ?? "available",
             Wait(c)?.Until, c.Limits ?? [], c.CheckedAt,
             c.Route.MonthlyBudget == null ? null : SpentThisMonth?.Invoke(c.Route),
-            c.Route.MonthlyBudget == null ? null : c.Route.BudgetMonth(Clock).End))];
+            c.Route.MonthlyBudget == null ? null : c.Route.BudgetMonth(Clock).End, c.Resets))];
     }
 
     private protected override async Task<Result> SendOnceAsync(Prompt prompt, Action<string>? read, Action<string>? stream,
@@ -301,7 +301,8 @@ public sealed class HerrickAI : HerrickClient
             }
             catch (Exception) when (!ct.IsCancellationRequested) { }
             // Paid overage is pay-as-you-go, so it keeps an exhausted plan open only with allowPayAsYouGo.
-            connection.Remember(quota?.Limits ?? [], quota?.Overage == true && connection.Route.AllowPayAsYouGo, Now, Later);
+            connection.Remember(quota?.Limits ?? [], quota?.Overage == true && connection.Route.AllowPayAsYouGo, Now, Later,
+                quota?.Resets);
             file?.Write(requestId, "quota", new { connection.Route.Id, status = quota == null ? "unavailable" : "available",
                 limits = quota?.Limits, retryAt = Wait(connection)?.Until });
         }

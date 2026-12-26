@@ -126,12 +126,13 @@ public class DesktopClientTests : OfflineTest
                     payAsYouGo = false, allowPayAsYouGo = false, reservePercent = 25, price = (Price?)null,
                     status = "reserve reached", retryAt = (DateTimeOffset?)Reset, checkedAt = (DateTimeOffset?)Reset,
                     limits = new[] { new Limit("5-hour", 20, LimitUnit.Percent, Reset) }, monthlyBudget = (decimal?)null,
-                    spentThisMonth = 0m, budgetResetsOn = (int?)null, budgetResetsAt = (DateTimeOffset?)null },
+                    spentThisMonth = 0m, budgetResetsOn = (int?)null, budgetResetsAt = (DateTimeOffset?)null,
+                    resets = (SavedResets?)new(1, Reset) },
                 new { id = "azureFoundry-api-2", provider = "azureFoundry", mode = "api", model = "gpt-6.1-sol", effort = (string?)null,
                     payAsYouGo = true, allowPayAsYouGo = true, reservePercent = 0, price = (Price?)new Price(2, 10, 0.1m),
                     status = "available", retryAt = (DateTimeOffset?)null, checkedAt = (DateTimeOffset?)null,
                     limits = Array.Empty<Limit>(), monthlyBudget = (decimal?)149.80m, spentThisMonth = 12.5m,
-                    budgetResetsOn = (int?)14, budgetResetsAt = (DateTimeOffset?)Reset }
+                    budgetResetsOn = (int?)14, budgetResetsAt = (DateTimeOffset?)Reset, resets = (SavedResets?)null }
             });
         }));
         var connections = await new HerrickDesktop("my-app", http: http).GetAvailabilityAsync(refresh: true);
@@ -141,8 +142,9 @@ public class DesktopClientTests : OfflineTest
              { Route: { Id: "azureFoundry-api-2", Provider: "azureFoundry", PayAsYouGo: true, AllowPayAsYouGo: true, MonthlyBudget: 149.80m,
                 BudgetResetsOn: 14, Price.Input: 2 }, IsAvailable: true, SpentThisMonth: 12.5m }] &&
             connections[0].RetryAt == Reset && connections[0] is { BudgetResetsAt: null, Route.BudgetResetsOn: 1 } &&
-            connections[1].BudgetResetsAt == Reset,
-            "A refresh is asked for, and each connection comes back with its allowances and budget, and when it starts over");
+            connections[1].BudgetResetsAt == Reset && connections[0].Resets == new SavedResets(1, Reset) &&
+            connections[1].Resets == null,
+            "A refresh is asked for, and each connection comes back with its allowances, resets and budget, and when it starts over");
     }
 
     [Fact]

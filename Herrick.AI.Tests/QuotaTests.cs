@@ -45,6 +45,8 @@ public class QuotaTests : OfflineTest
              { Name: "credits", Remaining: 0, Unit: LimitUnit.Credits }] &&
             first.Limits[0].ResetsAt == DateTimeOffset.FromUnixTimeSeconds(2000000000),
             "Codex app server reports windows, Unix reset times and credits without inference");
+        Assert.True(first.Resets == new SavedResets(2, DateTimeOffset.FromUnixTimeSeconds(2000200000)),
+            "The resets saved up on the plan come with the first day one of them expires, leaving out a used one");
         Assert.True(cached.CheckedAt == first.CheckedAt && fresh.CheckedAt == clock.Time,
             "Availability reuses a reading for a minute and refreshes on request");
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetAvailabilityAsync(ct: new CancellationToken(true)));

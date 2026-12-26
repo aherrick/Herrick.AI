@@ -164,6 +164,14 @@ public sealed partial record Limit(string Name, double Remaining, LimitUnit Unit
     }
 }
 
+/// <summary>
+/// The free resets saved up on a plan, which its provider gives out now and then. Using one fills the plan's windows up
+/// again before their time, and it's yours to use when you choose, in the provider's own app.
+/// </summary>
+/// <param name="Count">How many are left.</param>
+/// <param name="ExpiresAt">When the first of them expires, if the provider said.</param>
+public sealed record SavedResets(int Count, DateTimeOffset? ExpiresAt = null);
+
 /// <summary>What a client knows about one connection right now. Reading it never sends a prompt.</summary>
 /// <param name="Route">The connection.</param>
 /// <param name="Status">"available", or why the connection would be skipped, such as "allowance exhausted".</param>
@@ -174,9 +182,10 @@ public sealed partial record Limit(string Name, double Remaining, LimitUnit Unit
 /// What a connection with a monthly budget has spent since its budget month began, when that is tracked.
 /// </param>
 /// <param name="BudgetResetsAt">When a connection's monthly budget starts over, if it has one.</param>
+/// <param name="Resets">The resets saved up on its plan, when the provider reports them. Only Codex does.</param>
 public sealed record Availability(Route Route, string Status, DateTimeOffset? RetryAt,
     IReadOnlyList<Limit> Limits, DateTimeOffset? CheckedAt, decimal? SpentThisMonth = null,
-    DateTimeOffset? BudgetResetsAt = null)
+    DateTimeOffset? BudgetResetsAt = null, SavedResets? Resets = null)
 {
     /// <summary>True when the connection would be tried now.</summary>
     public bool IsAvailable => Status == "available";

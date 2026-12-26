@@ -350,7 +350,7 @@ function renderConnections(data, colors) {
       el('div', { class: 'status' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), text),
       c.monthlyBudget != null && budget(c),
       c.limits.length
-        ? el('div', { class: 'meters' }, ...c.limits.flatMap(meter))
+        ? el('div', { class: 'meters' }, ...c.limits.flatMap(meter), ...resets(c))
         : c.monthlyBudget == null && el('p', { class: 'muted small' }, 'No allowance reported yet.'));
   }));
 }
@@ -386,6 +386,13 @@ function meter(limit) {
   const left = Math.max(0, Math.min(100, limit.remaining));
   return [name, bar(left, `${limit.name}: ${percent(left)} left`),
     el('span', { class: 'figure' }, `${percent(left)} left`), limit.budgetUsd != null && money(limit), reset];
+}
+
+// The free resets saved up on a plan, which only Codex reports. Each fills the plan's windows up again when you use it.
+function resets({ resets: saved }) {
+  return saved ? [el('span', { class: 'name' }, 'resets'), el('span'),
+    el('span', { class: 'figure' }, `${count(saved.count)} available`),
+    saved.expiresAt && el('span', { class: 'reset muted' }, `Use by ${when(saved.expiresAt)}`)].filter(Boolean) : [];
 }
 
 // In whole dollars, as Copilot works out what was used from a rounded percentage.
@@ -657,7 +664,7 @@ function renderPlans({ plans, checkedAt }) {
     p.sameAs && el('div', { class: 'status' }, el('span', { class: 'badge warning', 'aria-hidden': 'true' }, '!'),
       `Same login as ${p.sameAs}`),
     p.limits.length
-      ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter))
+      ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter), ...resets(p))
       : el('p', { class: 'muted small' }, 'No allowance reported. Check that it is installed and signed in.'),
     p.apiCredit && (p.apiCredit.error
       ? el('p', { class: 'muted small path' }, `API credit: ${p.apiCredit.error}`) : budget(p.apiCredit, 'API credit', 'About ')))));

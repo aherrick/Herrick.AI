@@ -119,8 +119,8 @@ internal sealed class OpenAIApi(Route route) : ResponsesApi(route, Root + "respo
 
 /// <summary>
 /// Codex CLI signed in with ChatGPT. Each prompt runs a fresh, ephemeral exec. The app server reports the plan's
-/// windows and credits without inference, so that check is free. A home is Codex's own folder, CODEX_HOME, which holds
-/// another account's sign-in.
+/// windows, credits and saved resets without inference, so that check is free. A home is Codex's own folder, CODEX_HOME,
+/// which holds another account's sign-in.
 /// </summary>
 internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
 {
@@ -203,8 +203,14 @@ internal sealed class CodexCli(Route route) : Provider(route), IQuotaCheck
         if (double.TryParse(credits?["balance"]?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var balance))
             limits.Add(new("credits", balance, LimitUnit.Credits));
         // Purchased credits keep Codex answering after a window runs out.
-        return new(limits, Overage: (bool?)credits?["hasCredits"] == true || (bool?)credits?["unlimited"] == true);
+        return new(limits, Overage: (bool?)credits?["hasCredits"] == true || (bool?)credits?["unlimited"] == true,
+            Resets(result["rateLimitResetCredits"]));
     }
+
+    // Codex can leave the list out, or cut it short, so only the count says how many there are.
+    static SavedResets? Resets(JsonNode? saved) => saved?["availableCount"].Long() is not { } count ? null
+        : new((int)count, (saved["credits"] as JsonArray)?.Where(reset => (string?)reset?["status"] == "available")
+            .Min(reset => reset?["expiresAt"].Long()) is { } first ? DateTimeOffset.FromUnixTimeSeconds(first) : null);
 
     static string? WindowName(long? minutes) => minutes > 0 ? Limit.Window(TimeSpan.FromMinutes(minutes.Value)) : null;
 }

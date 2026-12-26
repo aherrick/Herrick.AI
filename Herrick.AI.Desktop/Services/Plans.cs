@@ -11,8 +11,9 @@ namespace Herrick.AI.Desktop.Services;
 /// <param name="Login">Who the Claude account is signed in as, and its plan.</param>
 /// <param name="SameAs">The Claude account before it with the same login, if there is one. They share one allowance.</param>
 /// <param name="ApiCredit">The API credit that comes with the Claude plan, when there's a key to read what was spent.</param>
+/// <param name="Resets">The free resets saved up on the plan. Only Codex reports them.</param>
 sealed record Plan(string Tool, string? Account, IReadOnlyList<Limit> Limits, ClaudeLogin? Login = null, string? SameAs = null,
-    ApiCredit? ApiCredit = null);
+    ApiCredit? ApiCredit = null, SavedResets? Resets = null);
 
 /// <summary>
 /// What's left on each plan that the coding sessions here use, whether or not an app sends prompts to it. The checks are
@@ -39,7 +40,8 @@ sealed class Plans(DesktopOptions options)
                 latest =
                 [
                     .. await claude,
-                    .. rest.Select(c => new Plan(c.Route.Provider == "openai" ? "Codex" : "Copilot", null, c.Limits))
+                    .. rest.Select(c => new Plan(c.Route.Provider == "openai" ? "Codex" : "Copilot", null, c.Limits,
+                        Resets: c.Resets))
                 ];
                 checkedAt = DateTimeOffset.UtcNow;
             }
