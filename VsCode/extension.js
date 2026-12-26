@@ -1,6 +1,7 @@
 // Chooses which Claude account this window uses. Claude Code keeps an account in a folder, and CLAUDE_CONFIG_DIR says which.
 // Its extension runs in this same process and reads that variable whenever it starts a session or looks one up. So setting
-// it here is enough: nothing reloads, and sessions that are open already stay on the account they were opened on.
+// it here is enough, and nothing reloads. A session that's open already keeps the account its process started with, so that
+// process is ended, and the session's next message starts another.
 const vscode = require("vscode");
 const fs = require("fs");
 const os = require("os");
@@ -61,10 +62,18 @@ async function describe() {
   ].filter(Boolean).join("\n") : status.name;
 }
 
-// Claude Code goes on showing the account from before until this setting of its own changes, so it does, for a moment.
+// Uses an account from now on, in the sessions open here too. Those still working stay on theirs.
 async function switchTo(account) {
-  if (account === current()) return;
-  use(account);
+  const isOther = account !== current();
+  if (isOther) use(account);
+  await Promise.all([...behind().filter(isAtRest).map(session => move(session.sessionId, session.account, account)),
+    isOther && refresh()]);
+  if (behind().length) vscode.window.showInformationMessage("What's still working here stays on its account for now. "
+    + `Once it's done, click “Claude: ${account}” to move it too.`);
+}
+
+// Claude Code goes on showing the account from before until this setting of its own changes, so it does, for a moment.
+async function refresh() {
   const settings = vscode.workspace.getConfiguration("claudeCode"), name = "environmentVariables";
   const before = settings.inspect(name)?.globalValue;
   if (before && !Array.isArray(before)) return;
@@ -72,57 +81,68 @@ async function switchTo(account) {
   await settings.update(name, before, true);
 }
 
-// Opens a session on an account. A session is a file in its account's folder, so one that's on another is moved first.
+// Opens a session on an account, which the window then uses too.
 async function open(session, from, account) {
-  const file = list(path.join(accounts()[from], "projects")).map(project => path.join(project, `${session}.jsonl`))
-    .find(file => fs.existsSync(file));
-  if (file && from !== account) {
-    const running = sessions().find(({ sessionId }) => sessionId === session);
-    if (running && (running.status === "busy" || !await close(running))) {
-      vscode.window.showWarningMessage(`Still running on ${running.account}. Close “${running.name}” first.`);
-      return;
-    }
-    const project = path.join("projects", path.basename(path.dirname(file)));
-    // Its helpers' transcripts, its large outputs, and the file versions that rewinding goes back to. They're copied, as the
-    // conversation can name them by their path.
-    for (const extra of [path.join(project, session), path.join("file-history", session)]) {
-      const source = path.join(accounts()[from], extra);
-      if (fs.existsSync(source)) await fs.promises.cp(source, path.join(accounts()[account], extra), { recursive: true });
-    }
-    const to = path.join(accounts()[account], project, path.basename(file));
-    fs.mkdirSync(path.dirname(to), { recursive: true });
-    // An older copy can be there, as the Multi-Account Switcher extension made them. It's kept beside this one.
-    if (fs.existsSync(to)) fs.renameSync(to, `${to}.${Date.now()}.old`);
-    fs.renameSync(file, to);
+  const running = sessions().find(({ sessionId }) => sessionId === session);
+  if (running && from !== account && !(processOf(running) && isAtRest(running))) {
+    vscode.window.showWarningMessage(`Still running on ${running.account}. Close “${running.name}” first.`);
+    return;
   }
   await switchTo(account);
+  if (from !== account) await move(session, from, account);
   await vscode.commands.executeCommand("claude-vscode.editor.open", session);
 }
 
-// Closes a session's tab and waits for Claude Code to stop running it. False when no tab here is surely the session's, or
-// it goes on running, as in a terminal.
-async function close(session) {
-  // Opening a session that's open already brings its tab to the front.
-  await vscode.commands.executeCommand("claude-vscode.editor.open", session.sessionId);
-  const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
-  if (!tab || !hasTitle(session) || !session.name.startsWith(tab.label.replace(/…?\s*$/, ""))) return false;
-  await vscode.window.tabGroups.close(tab);
-  for (let tries = 0; isRunning(session.pid) && tries < 50; tries++) await new Promise(resolve => setTimeout(resolve, 100));
-  return !isRunning(session.pid);
+// Moves a session to another account, unless it has moved already. A session is a file in its account's folder.
+async function move(session, from, account) {
+  const running = sessions().find(({ sessionId, account }) => sessionId === session && account === from);
+  if (running) await end(running);
+  const file = list(path.join(accounts()[from], "projects")).map(project => path.join(project, `${session}.jsonl`))
+    .find(file => fs.existsSync(file));
+  if (!file) return;
+  const project = path.join("projects", path.basename(path.dirname(file)));
+  const to = path.join(accounts()[account], project, path.basename(file));
+  fs.mkdirSync(path.dirname(to), { recursive: true });
+  // An older copy can be there, as the Multi-Account Switcher extension made them. It's kept beside this one.
+  if (fs.existsSync(to)) fs.renameSync(to, `${to}.${Date.now()}.old`);
+  fs.renameSync(file, to);
+  // Its helpers' transcripts, its large outputs, and the file versions that rewinding goes back to. They're copied, as the
+  // conversation can name them by their path.
+  for (const extra of [path.join(project, session), path.join("file-history", session)]) {
+    const source = path.join(accounts()[from], extra);
+    if (fs.existsSync(source)) await fs.promises.cp(source, path.join(accounts()[account], extra), { recursive: true });
+  }
 }
 
-// A new session goes by its folder until Claude has given it a title, which its tab has too.
-const hasTitle = ({ name, nameSource }) => name && nameSource !== "derived";
+// The process of a session that this window runs. It's here, as Claude Code's extension started it in this same process.
+const processOf = ({ pid }) => process._getActiveHandles().find(handle => handle.pid === pid);
+
+// Ends a session's process. Claude Code would show that as a crash, so it's told of a normal exit.
+async function end(session) {
+  const running = processOf(session), { emit } = running;
+  running.emit = (event, ...args) => emit.call(running, event, ...["exit", "close"].includes(event) ? [0, null] : args);
+  const ended = new Promise(resolve => running.once("exit", resolve));
+  running.kill();
+  await ended;
+  // Claude Code removes this when it ends by itself.
+  fs.rmSync(session.file, { force: true });
+}
 
 function isRunning(pid) {
   try { return process.kill(pid, 0); } catch { return false; }
 }
 
+// Neither working nor waiting for you to answer.
+const isAtRest = ({ status }) => status !== "busy" && status !== "waiting";
+
+// The sessions that this window runs on another account than the one it uses now.
+const behind = () => sessions().filter(session => session.account !== current() && processOf(session));
+
 // The sessions running in this window's folder. Each has a file meanwhile, which a power cut can leave behind damaged.
 function sessions() {
   const folders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath.toLowerCase());
   return Object.entries(accounts()).flatMap(([account, folder]) => list(path.join(folder, "sessions")).flatMap(file => {
-    try { return { ...JSON.parse(fs.readFileSync(file, "utf8")), account }; } catch { return []; }
+    try { return { ...JSON.parse(fs.readFileSync(file, "utf8")), account, file }; } catch { return []; }
   })).filter(({ cwd, pid }) => folders.includes(cwd?.toLowerCase()) && isRunning(pid));
 }
 
@@ -154,28 +174,25 @@ function signIn(account) {
   });
 }
 
-// The other accounts, each with what Herrick.AI says is left on it, and the sessions open here that can move to it. Then
-// the way to add one.
+// Moving the sessions that were still working when this window's account was chosen, once they're done. Then the other
+// accounts, each with what Herrick.AI says is left on it, and the way to add one.
 async function choices() {
   const known = await plans();
-  const others = Object.keys(accounts()).filter(account => account !== current()).flatMap(account => {
+  const others = Object.keys(accounts()).filter(account => account !== current()).map(account => {
     if (!isSignedIn(account)) return { label: `Sign in to ${account}`, description: "not signed in", run: () => signIn(account) };
     const plan = known[account], isSame = plan?.sameAs === current() || known[current()]?.sameAs === account;
-    const left = limits(plan).map(limit => `${limit.name} ${Math.round(limit.remaining)}% left`);
-    return [
-      { label: `Use ${account}`, run: () => switchTo(account),
-        description: [plan?.login?.email, isSame && "the same login as now", ...left].filter(Boolean).join(" · ") },
-      ...sessions().filter(session => session.account !== account && session.status === "idle" && hasTitle(session))
-        .map(session => ({ label: `Use ${account}, and move “${session.name}” to it`,
-          run: () => open(session.sessionId, session.account, account) }))
-    ];
+    return { label: `Use ${account}`, run: () => switchTo(account), description: [plan?.login?.email,
+      isSame && "the same login as now", ...limits(plan).map(limit => `${limit.name} ${Math.round(limit.remaining)}% left`)]
+      .filter(Boolean).join(" · ") };
   });
-  return [...others, { label: "Add an account…", run: add }];
+  const rest = behind().some(isAtRest) ? [{ label: `Move the other open sessions to ${current()} too`,
+    run: () => switchTo(current()) }] : [];
+  return [...rest, ...others, { label: "Add an account…", run: add }];
 }
 
 async function pick() {
   const choice = await vscode.window.showQuickPick(choices(), { title: `This window uses the Claude account ${current()}`,
-    placeHolder: "New sessions use the one you choose. Those open already stay on theirs." });
+    placeHolder: "The sessions open here go on with the one you choose, except what's still working." });
   await choice?.run();
 }
 
