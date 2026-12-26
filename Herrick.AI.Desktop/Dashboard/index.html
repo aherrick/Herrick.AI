@@ -73,6 +73,8 @@
   .meter { display: block; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--fill) 22%, var(--surface)); overflow: hidden; }
   .meter > span { display: block; height: 100%; border-radius: 4px; background: var(--fill); }
   .figure { text-align: right; white-space: nowrap; }
+  /* A link is long. Across both columns, it leaves the bars their width. */
+  .figure:has(a) { grid-column: 2 / 4; }
   .reset { grid-column: 2 / 4; font-size: 12px; margin-bottom: 6px; }
   .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
   .tile .label { color: var(--ink-2); }
@@ -112,7 +114,7 @@
   #tooltip strong { min-width: 3.5em; font-variant-numeric: tabular-nums; }
   .lead { margin: -4px 0 12px; }
   footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--grid); }
-  footer a { color: inherit; }
+  footer a, .figure a { color: inherit; }
   footer a:hover { color: var(--ink); }
 </style>
 </head>
@@ -350,7 +352,8 @@ function renderConnections(data, colors) {
       el('div', { class: 'status' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), text),
       c.monthlyBudget != null && budget(c),
       c.limits.length
-        ? el('div', { class: 'meters' }, ...c.limits.flatMap(meter), ...resets(c))
+        ? el('div', { class: 'meters' }, ...c.limits.flatMap(meter), ...resets(c),
+          ...(c.provider === 'claude' && c.mode === 'cli' ? onClaudeAi('resets', 'usage') : []))
         : c.monthlyBudget == null && el('p', { class: 'muted small' }, 'No allowance reported yet.'));
   }));
 }
@@ -393,6 +396,13 @@ function resets({ resets: saved }) {
   return saved ? [el('span', { class: 'name' }, 'resets'), el('span'),
     el('span', { class: 'figure' }, `${count(saved.count)} available`),
     saved.expiresAt && el('span', { class: 'reset muted' }, `Use by ${when(saved.expiresAt)}`)].filter(Boolean) : [];
+}
+
+// What only a page of claude.ai says: the resets saved up on a Claude plan, and whether its API credit has been claimed.
+function onClaudeAi(name, page) {
+  return [el('span', { class: 'name' }, name), el('span', { class: 'figure' },
+    el('a', { href: `https://claude.ai/settings/${page}`, target: '_blank', rel: 'noopener',
+      title: 'Shows the account that your browser is signed in to on claude.ai.' }, 'Check on claude.ai'))];
 }
 
 // In whole dollars, as Copilot works out what was used from a rounded percentage.
@@ -664,7 +674,9 @@ function renderPlans({ plans, checkedAt }) {
     p.sameAs && el('div', { class: 'status' }, el('span', { class: 'badge warning', 'aria-hidden': 'true' }, '!'),
       `Same login as ${p.sameAs}`),
     p.limits.length
-      ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter), ...resets(p))
+      ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter), ...resets(p),
+        ...(p.tool === 'Claude' ? onClaudeAi('resets', 'usage') : []),
+        ...(!p.apiCredit && ['Max', 'Ultra'].includes(p.login?.plan) ? onClaudeAi('API credit', 'billing') : []))
       : el('p', { class: 'muted small' }, 'No allowance reported. Check that it is installed and signed in.'),
     p.apiCredit && (p.apiCredit.error
       ? el('p', { class: 'muted small path' }, `API credit: ${p.apiCredit.error}`) : budget(p.apiCredit, 'API credit', 'About ')))));

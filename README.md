@@ -179,7 +179,7 @@ To send an app's prompts through it, use `HerrickDesktop` instead of `HerrickAI`
 var ai = new HerrickDesktop("my-app");
 ```
 
-The dashboard's **Sessions** view shows what's left on each plan, and the free resets saved up on Codex's, then every Claude Code, Codex and Copilot session on this PC, by folder or by how long ago it was active. What's unfinished comes first: sessions that wait for you, were cut off, such as by a restart, or were stopped by a limit or an error. Each stays there until you go on with it or press **Done**. Pin a session to keep it above all others, and use the search box to find any session, however old. A notification says when Claude or Copilot waits for you, and when a limit or an error stops Claude.
+The dashboard's **Sessions** view shows what's left on each plan, and the free resets saved up on Codex's, or for Claude a link to them on claude.ai, then every Claude Code, Codex and Copilot session on this PC, by folder or by how long ago it was active. What's unfinished comes first: sessions that wait for you, were cut off, such as by a restart, or were stopped by a limit or an error. Each stays there until you go on with it or press **Done**. Pin a session to keep it above all others, and use the search box to find any session, however old. A notification says when Claude or Copilot waits for you, and when a limit or an error stops Claude.
 
 **Open** goes back to a session in VS Code.
 
@@ -193,7 +193,7 @@ When a plan runs out, choose another account in the status bar and send your mes
 
 Signing in takes the login that claude.ai has in your browser, so two accounts can end up with the same one. A notification tells you when they do. Switch accounts on claude.ai, then sign in again.
 
-A Max or Ultra plan includes [API credit](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) each month. To see about how much is left, make an [Admin API key](https://platform.claude.com/docs/en/manage-claude/admin-api-keys) in the Claude Console organization it goes to, and put it in the environment variable `HERRICK_AI_CLAUDE_ADMIN_KEY`, or `HERRICK_AI_CLAUDE_ADMIN_KEY_WORK` for the account in the folder `work`. Anthropic reports what was spent some hours late, and shows the exact credit only on the Console's [Billing page](https://platform.claude.com/spending/billing).
+A Max or Ultra plan includes [API credit](https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers) each month, once you've claimed it on claude.ai's [Billing page](https://claude.ai/settings/billing), which the card links to. To see about how much is left, make an [Admin API key](https://platform.claude.com/docs/en/manage-claude/admin-api-keys) in the Claude Console organization it goes to, and put it in the environment variable `HERRICK_AI_CLAUDE_ADMIN_KEY`, or `HERRICK_AI_CLAUDE_ADMIN_KEY_WORK` for the account in the folder `work`. Anthropic reports what was spent some hours late, and shows the exact credit only on the Console's [Billing page](https://platform.claude.com/spending/billing).
 
 The Desktop has no settings of its own: your app's `ai.json` goes with every prompt. For settings in C#, use `new HerrickDesktop("my-app", settings)`.
 
