@@ -187,6 +187,8 @@ The dashboard's **Sessions** view shows what's left on each plan, then every Cla
 
 The Sessions view shows every Claude account you've signed in to with [a folder of its own](#more-than-one-account), in `~/.claude-accounts/work` or `~/.claude-work`, each with its login, its plan and what's left. The first **Open** then adds Herrick.AI's extension to VS Code, which asks once whether it may open links. The extension shows in the status bar which account a window uses. Point at it for its login and what's left, or click it to use another one, without reloading: new sessions start on it, and those already open stay on theirs. It takes the place of the Multi-Account Switcher extension, so uninstall that if you have it.
 
+To add an account, click the one in the status bar and choose **Add an account…**. Give it a name and sign in when your browser opens. The window then uses it, and it's in the list in your other windows too. If you don't finish, the list offers to sign in to it again. To remove an account, delete its folder, which also holds its sessions.
+
 When a plan runs out, **Open on work** goes on with a session on another account. The session moves there, and you can move it back the same way.
 
 Signing in takes the login that claude.ai has in your browser, so two accounts can end up with the same one. A notification tells you when they do. Switch accounts on claude.ai, then sign in again.

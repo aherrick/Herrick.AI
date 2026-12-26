@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Herrick.AI.Desktop.Services;
@@ -19,8 +20,18 @@ sealed record ClaudeAccount(string Name, string? Home)
     /// <summary>Who is signed in to it, or null when nobody is.</summary>
     public ClaudeLogin? Login => Sessions.ReadJson(Path.Combine(Home ?? User, ".claude.json"))?["oauthAccount"] is { } login
         ? new($"{login["accountUuid"]} {login["organizationUuid"]}", (string?)login["emailAddress"],
-            (string?)login["planDisplayName"], (DateTimeOffset?)login["subscriptionCreatedAt"])
+            PlanName(login), (DateTimeOffset?)login["subscriptionCreatedAt"])
         : null;
+
+    // Claude Code doesn't have the name for every account, but it does have the kind of plan.
+    static string? PlanName(JsonNode login) => (string?)login["planDisplayName"] ??
+        ((string?)login["organizationType"], (string?)login["organizationRateLimitTier"]) switch
+        {
+            ("claude_max", "default_claude_max_20x") => "Ultra",
+            ("claude_max", _) => "Max",
+            ("claude_pro", _) => "Pro",
+            _ => null
+        };
 
     /// <summary>The first other account with the same login, if this isn't the first. They share one allowance.</summary>
     public string? SameAs => Login is { } login

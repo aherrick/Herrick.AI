@@ -19,6 +19,12 @@ function accounts() {
     ["default", path.join(home, ".claude")]]);
 }
 
+// Whether you're signed in to an account. The usual one's .claude.json is in the user folder, not in .claude.
+function isSignedIn(account) {
+  const folder = account === "default" ? os.homedir() : accounts()[account];
+  try { return !!JSON.parse(fs.readFileSync(path.join(folder, ".claude.json"), "utf8")).oauthAccount; } catch { return false; }
+}
+
 const current = () =>
   Object.entries(accounts()).find(([, folder]) => folder === process.env.CLAUDE_CONFIG_DIR)?.[0] ?? "default";
 
@@ -120,26 +126,57 @@ function sessions() {
   })).filter(({ cwd, pid }) => folders.includes(cwd?.toLowerCase()) && isRunning(pid));
 }
 
-// The other accounts, each with what Herrick.AI says is left on it, and the sessions open here that can move to it.
+// Asks for a new account's name. Claude Code makes its folder when it signs in.
+async function add() {
+  const account = await vscode.window.showInputBox({ title: "Add a Claude account", placeHolder: "Its name, such as work",
+    prompt: "Signing in takes the login that claude.ai has in your browser, so switch to the right one there first.",
+    // It stays open while you do that.
+    ignoreFocusOut: true,
+    validateInput: name => !/^[\w-]+$/.test(name) ? "Use only letters, digits, - and _."
+      : Object.keys(accounts()).some(account => account.toLowerCase() === name.toLowerCase()) ? `You already have ${name}.` : "" });
+  if (account) signIn(account);
+}
+
+// Signs in to an account in a terminal, and uses it once that's done. Claude Code's own sign-in page won't do: in a tab
+// with a session open, it signs in to the account which that session is on.
+function signIn(account) {
+  const folder = accounts()[account] ?? path.join(os.homedir(), ".claude-accounts", account);
+  const terminal = vscode.window.createTerminal({ name: `Sign in to ${account}`, shellPath: "claude", shellArgs: ["auth", "login"],
+    // Strict, as use() gives every other terminal the account of this window. A browser that this starts would pass on
+    // ELECTRON_RUN_AS_NODE, which is VS Code's own, to the apps it opens, and break them.
+    strictEnv: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: null,
+      CLAUDE_CONFIG_DIR: account === "default" ? null : folder } });
+  terminal.show();
+  const closing = vscode.window.onDidCloseTerminal(closed => {
+    if (closed !== terminal) return;
+    closing.dispose();
+    if (closed.exitStatus.code === 0) switchTo(account);
+  });
+}
+
+// The other accounts, each with what Herrick.AI says is left on it, and the sessions open here that can move to it. Then
+// the way to add one.
 async function choices() {
   const known = await plans();
-  return Object.keys(accounts()).filter(account => account !== current()).flatMap(account => {
+  const others = Object.keys(accounts()).filter(account => account !== current()).flatMap(account => {
+    if (!isSignedIn(account)) return { label: `Sign in to ${account}`, description: "not signed in", run: () => signIn(account) };
     const plan = known[account], isSame = plan?.sameAs === current() || known[current()]?.sameAs === account;
     const left = limits(plan).map(limit => `${limit.name} ${Math.round(limit.remaining)}% left`);
     return [
-      { label: `Use ${account}`, account,
+      { label: `Use ${account}`, run: () => switchTo(account),
         description: [plan?.login?.email, isSame && "the same login as now", ...left].filter(Boolean).join(" · ") },
       ...sessions().filter(session => session.account !== account && session.status === "idle" && hasTitle(session))
-        .map(session => ({ label: `Use ${account}, and move “${session.name}” to it`, account, session }))
+        .map(session => ({ label: `Use ${account}, and move “${session.name}” to it`,
+          run: () => open(session.sessionId, session.account, account) }))
     ];
   });
+  return [...others, { label: "Add an account…", run: add }];
 }
 
 async function pick() {
   const choice = await vscode.window.showQuickPick(choices(), { title: `This window uses the Claude account ${current()}`,
     placeHolder: "New sessions use the one you choose. Those open already stay on theirs." });
-  if (choice) await (choice.session ? open(choice.session.sessionId, choice.session.account, choice.account)
-    : switchTo(choice.account));
+  await choice?.run();
 }
 
 // The dashboard's links. Any web page could send one, so it only gets to name a session, and accounts that are here.
@@ -156,7 +193,7 @@ exports.activate = extension => {
   status.command = "herrick-ai.switchAccount";
   const saved = context.workspaceState.get("account");
   use(Object.hasOwn(accounts(), saved) ? saved : current());
-  if (Object.keys(accounts()).length > 1) status.show();
+  status.show();
   context.subscriptions.push(status, vscode.commands.registerCommand("herrick-ai.switchAccount", pick),
     vscode.window.registerUriHandler({ handleUri }),
     vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) describe(); }));

@@ -768,9 +768,9 @@ function session(s, full, folder, withDone) {
     open.addEventListener('click', () => openSession(s, account));
     return open;
   };
-  // Claude's other accounts, unless it's at work.
+  // The other Claude accounts you're signed in to, unless it's at work.
   const others = full && s.tool === 'Claude' && !['working', 'waiting'].includes(s.status)
-    ? state.plans.filter(p => p.tool === 'Claude' && p.account !== s.account) : [];
+    ? state.plans.filter(p => p.tool === 'Claude' && p.login && p.account !== s.account) : [];
   const done = el('button', { type: 'button', title: 'Take it off this list. It stays under Sessions below.' }, 'Done');
   done.addEventListener('click', () => post(s, 'done').then(load, load));
   const pin = el('button', { type: 'button', class: 'pin', title: isPinned(s) ? 'Unpin it' : 'Pin it to the top',
