@@ -280,6 +280,12 @@ static partial class Sessions
 
     static Session? Copilot(string path)
     {
+        // A program's prompt through Copilot's SDK leaves a session too, but not one of yours to go back to.
+        using var workspace = new StreamReader(Open(Path.Combine(Path.GetDirectoryName(path) ?? "", "workspace.yaml")));
+        if (workspace.ReadToEnd().Contains("\nlast_client_name: sdk"))
+        {
+            return null;
+        }
         string? id = null, folder = null, title = null;
         foreach (var line in Lines(path))
         {
