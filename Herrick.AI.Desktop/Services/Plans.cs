@@ -27,13 +27,16 @@ sealed class Plans(DesktopOptions options)
     IReadOnlyList<Plan> latest = [];
     DateTimeOffset checkedAt;
 
-    /// <summary>The last reading. A new one is taken first when it's as old as the poll interval, or to refresh it.</summary>
+    /// <summary>
+    /// The last reading. A new one is taken first when it's as old as the poll interval, when you've signed in to a Claude
+    /// account since, or to refresh it.
+    /// </summary>
     public async Task<(IReadOnlyList<Plan> Plans, DateTimeOffset CheckedAt)> Read(bool refresh)
     {
         await gate.WaitAsync();
         try
         {
-            if (refresh || DateTimeOffset.UtcNow - checkedAt >= options.PollInterval)
+            if (refresh || DateTimeOffset.UtcNow - checkedAt >= options.PollInterval || !HasEveryLogin())
             {
                 var claude = Task.WhenAll(ClaudeAccount.All().Select(Claude));
                 var rest = await others.GetAvailabilityAsync(refresh: true);
@@ -53,6 +56,10 @@ sealed class Plans(DesktopOptions options)
         }
     }
 
+    // Whether the last reading is of the Claude accounts as they are now. It isn't when you've just added one.
+    bool HasEveryLogin() => latest.Where(plan => plan.Tool == "Claude").Select(plan => (plan.Account, plan.Login))
+        .SequenceEqual(ClaudeAccount.All().Select(account => ((string?)account.Name, account.Login)));
+
     // Claude Code has no command for this, so it's asked the way its VS Code extension asks. That request is marked as
     // experimental, so an update can change it.
     async Task<Plan> Claude(ClaudeAccount account)
@@ -63,6 +70,8 @@ sealed class Plans(DesktopOptions options)
             WorkingDirectory = options.Folder, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true
         };
         start.Environment["CLAUDE_CONFIG_DIR"] = account.Home;
+        // As it is before the check, so that one you sign in to meanwhile is checked again.
+        var login = account.Login;
         var credit = ApiCredit.Read(account);
         using var process = new Process { StartInfo = start };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -88,7 +97,7 @@ sealed class Plans(DesktopOptions options)
             .OfType<JsonNode>().FirstOrDefault();
         return new Plan("Claude", account.Name,
             [.. (usage?["limits"] as JsonArray ?? []).OfType<JsonNode>().Select(Window), .. Credits(usage)],
-            account.Login, account.SameAs, await credit);
+            login, account.SameAs, await credit);
     }
 
     // The credits you can buy to go on with once the plan runs out. Claude Code always says when they're used up, but how

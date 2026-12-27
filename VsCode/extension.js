@@ -40,6 +40,8 @@ function use(account) {
   }
   context.workspaceState.update("account", account);
   status.text = `$(account) Claude: ${account}`;
+  // Not what was left on the account from before.
+  status.tooltip = "Checking what's left…";
   describe();
 }
 
@@ -117,15 +119,23 @@ async function move(session, from, account) {
 // The process of a session that this window runs. It's here, as Claude Code's extension started it in this same process.
 const processOf = ({ pid }) => process._getActiveHandles().find(handle => handle.pid === pid);
 
-// Ends a session's process. Claude Code would show that as a crash, so it's told of a normal exit.
+// Ends a session's process as Claude Code's extension does when VS Code closes: by asking it to. It then stops what it runs
+// in the background, and removes its own files. After a turn that failed, such as at the plan's limit, it exits with an
+// error, which Claude Code would show as a crash. So it's told of a normal exit, both in the event and on the process.
 async function end(session) {
   const running = processOf(session), { emit } = running;
-  running.emit = (event, ...args) => emit.call(running, event, ...["exit", "close"].includes(event) ? [0, null] : args);
+  running.emit = (event, ...args) => {
+    if (event !== "exit") return emit.call(running, event, ...args);
+    Object.assign(running, { exitCode: 0, signalCode: null });
+    return emit.call(running, event, 0, null);
+  };
   const ended = new Promise(resolve => running.once("exit", resolve));
-  running.kill();
+  running.stdin.end(JSON.stringify({ type: "control_request", request_id: "herrick-ai",
+    request: { subtype: "end_session", reason: "other" } }) + "\n");
+  // In case it hangs.
+  const hanging = setTimeout(() => running.kill(), 5000);
   await ended;
-  // Claude Code removes this when it ends by itself.
-  fs.rmSync(session.file, { force: true });
+  clearTimeout(hanging);
 }
 
 function isRunning(pid) {
@@ -206,7 +216,7 @@ function handleUri(uri) {
 exports.activate = extension => {
   context = extension;
   status = vscode.window.createStatusBarItem("account", vscode.StatusBarAlignment.Left);
-  status.name = status.tooltip = "Claude account of this window";
+  status.name = "Claude account of this window";
   status.command = "herrick-ai.switchAccount";
   const saved = context.workspaceState.get("account");
   use(Object.hasOwn(accounts(), saved) ? saved : current());
