@@ -6,21 +6,16 @@ using Microsoft.AspNetCore.Http;
 namespace Herrick.AI.Desktop.Api;
 
 /// <summary>
-/// The dashboard page and the data it shows, a button's worth of "check allowances now", and for an app, each of its
+/// The dashboard page and the data it shows, a check of the allowances right away, and for an app, each of its
 /// connections with what it has left and its budget.
 /// </summary>
 static class DashboardEndpoints
 {
     public static void MapDashboard(this WebApplication app)
     {
-        var page = Page();
-        app.MapGet("/", (HttpContext context) =>
-        {
-            context.Response.Headers.CacheControl = "no-store";
-            context.Response.Headers.ContentSecurityPolicy =
-                "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
-            return Results.Content(page, "text/html; charset=utf-8");
-        });
+        MapFile(app, "/", "dashboard.html", "text/html");
+        MapFile(app, "/herrick.css", "herrick.css", "text/css");
+        MapFile(app, "/favicon.svg", "favicon.svg", "image/svg+xml");
         app.MapGet("/api/dashboard", (UsageDb db, Poller poller, Updates updates, int? days) =>
             Dashboard(db, poller, updates, days ?? 7));
         app.MapPost("/api/check", async (Poller poller, CancellationToken ct) =>
@@ -72,11 +67,19 @@ static class DashboardEndpoints
         c.BudgetResetsAt
     };
 
-    static string Page()
+    // The page and what it's made of come from inside the app. The browser keeps none of it, as an update can change it.
+    static void MapFile(WebApplication app, string path, string name, string type)
     {
-        using var stream = typeof(DashboardEndpoints).Assembly.GetManifestResourceStream("dashboard.html")
-            ?? throw new InvalidOperationException("The dashboard page is missing from the build.");
+        using var stream = typeof(DashboardEndpoints).Assembly.GetManifestResourceStream(name)
+            ?? throw new InvalidOperationException($"{name} is missing from the build.");
         using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
+        var content = reader.ReadToEnd();
+        app.MapGet(path, (HttpContext context) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.ContentSecurityPolicy =
+                "default-src 'self'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'";
+            return Results.Content(content, $"{type}; charset=utf-8");
+        });
     }
 }
