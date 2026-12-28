@@ -58,6 +58,8 @@
   .session:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
   .session .title, .group .path { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
   #plans .path { overflow-wrap: anywhere; }
+  /* One click selects a whole command. */
+  #plans code { display: block; padding: 6px 10px; border-radius: 8px; background: var(--wash); font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
   .session p { margin: 4px 0 0; overflow-wrap: anywhere; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   #lists > .head { margin: 32px 0 12px; }
@@ -666,6 +668,24 @@ function renderBreakdown(data, colors) {
 
 // ---- Sessions: what's left on each plan, then what every coding agent on this PC was doing, by folder or by time. ----
 
+// How to set up the CLI that a plan is read from, and whether the tool's VS Code extension does instead.
+const SETUP = {
+  Codex: { install: 'winget install OpenAI.Codex', signIn: 'codex login',
+    vsCode: 'The Codex extension in VS Code works too, signed in with ChatGPT.' },
+  Copilot: { install: 'winget install GitHub.Copilot', signIn: 'copilot login',
+    vsCode: 'If you have Copilot in VS Code, running gh auth login is enough.' }
+};
+
+function setup(tool) {
+  const say = text => el('p', { class: 'muted small' }, text);
+  if (!SETUP[tool]) return [say('No allowance reported. Check that it is installed and signed in.')];
+  const { install, signIn, vsCode } = SETUP[tool];
+  return [say(`No allowance reported. It's read from the ${tool} CLI. To install that, run in a terminal:`), el('code', {}, install),
+    // A terminal that was open during the install doesn't know the new command yet.
+    say('Then sign in, from a new terminal window:'), el('code', {}, signIn),
+    say(`When that's done, press Check allowances now. ${vsCode}`)];
+}
+
 function renderPlans({ plans, checkedAt }) {
   $('checked').textContent = `Allowances checked ${when(checkedAt)}`;
   $('plans').replaceChildren(...plans.map(p => el('article', { class: 'card' },
@@ -677,7 +697,7 @@ function renderPlans({ plans, checkedAt }) {
       ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter), ...resets(p),
         ...(p.tool === 'Claude' ? onClaudeAi('resets', 'usage') : []),
         ...(!p.apiCredit && ['Max', 'Ultra'].includes(p.login?.plan) ? onClaudeAi('API credit', 'billing') : []))
-      : el('p', { class: 'muted small' }, 'No allowance reported. Check that it is installed and signed in.'),
+      : el('div', {}, ...setup(p.tool)),
     p.apiCredit && (p.apiCredit.error
       ? el('p', { class: 'muted small path' }, `API credit: ${p.apiCredit.error}`) : budget(p.apiCredit, 'API credit', 'About ')))));
 }
