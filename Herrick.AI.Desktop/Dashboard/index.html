@@ -59,8 +59,7 @@
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
   .cards { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); }
   #plans { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
-  #plans .meters { margin-top: 12px; grid-template-columns: auto 1fr auto; }
-  #plans .reset { grid-column: 1 / 4; }
+  #plans .meters { margin-top: 12px; }
   .group { margin: 0 0 12px; }
   .group > summary { margin: -16px; padding: 16px; color: inherit; }
   .group > summary::before { content: "+"; width: 12px; text-align: center; font-size: 18px; line-height: 1; }
@@ -83,14 +82,14 @@
   .badge.good { background: var(--good); }
   .badge.warning { background: var(--warning); color: #0b0b0b; }
   .badge.off { background: var(--axis); color: var(--ink); }
-  .meters { display: grid; grid-template-columns: minmax(0, 8em) 1fr auto; gap: 2px 10px; align-items: center; }
+  .meters { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; }
   .meters .name { overflow-wrap: anywhere; }
-  .meter { display: block; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--fill) 22%, var(--surface)); overflow: hidden; }
+  .meter { display: block; grid-column: 1 / 3; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--fill) 22%, var(--surface)); overflow: hidden; }
   .meter > span { display: block; height: 100%; border-radius: 4px; background: var(--fill); }
   .figure { text-align: right; white-space: nowrap; }
-  /* A link is long. Across both columns, it leaves the bars their width. */
-  .figure:has(a) { grid-column: 2 / 4; }
-  .reset { grid-column: 2 / 4; font-size: 12px; margin-bottom: 6px; }
+  /* The bar's own colour is hard to read as text. */
+  .figure.low { color: color-mix(in srgb, var(--fill) 55%, var(--ink)); }
+  .reset { grid-column: 1 / 3; font-size: 12px; margin-bottom: 6px; }
   .tiles { display: grid; gap: 12px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); }
   .tile .label { color: var(--ink-2); }
   .tile .value { font-size: 28px; font-weight: 600; margin-top: 2px; }
@@ -131,7 +130,7 @@
   #undo:empty { display: none; }
   .lead { margin: -4px 0 12px; }
   footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--grid); }
-  footer a, .figure a { color: inherit; }
+  footer a, .reset a { color: inherit; }
   footer a:hover { color: var(--ink); }
 </style>
 </head>
@@ -374,16 +373,17 @@ function renderConnections(data, colors) {
       c.monthlyBudget != null && budget(c),
       c.limits.length
         ? el('div', { class: 'meters' }, ...c.limits.flatMap(meter), ...resets(c),
-          ...(c.provider === 'claude' && c.mode === 'cli' ? onClaudeAi('resets', 'usage') : []))
+          c.provider === 'claude' && c.mode === 'cli' && onClaudeAi({ resets: 'usage' }))
         : c.monthlyBudget == null && el('p', { class: 'muted small' }, 'No allowance reported yet.'));
   }));
 }
 
-// A bar of the share left, in percent, coloured by how much that is.
-function bar(share, label) {
-  const level = share <= 0 ? 'critical' : share <= 20 ? 'warning' : 'accent';
-  return el('span', { class: 'meter', style: `--fill:var(--${level})`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
-    'aria-valuenow': Math.round(share), 'aria-label': label }, el('span', { style: `width:${share}%` }));
+// How much is left, and a bar of its share in percent. The share colours the bar, and once it's low, the text too.
+function bar(share, left, label) {
+  const style = `--fill:var(--${share <= 0 ? 'critical' : share <= 20 ? 'warning' : 'accent'})`;
+  return [el('span', { class: share <= 20 ? 'figure low' : 'figure', style }, `${left} left`),
+    el('span', { class: 'meter', style, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
+      'aria-valuenow': Math.round(share), 'aria-label': label }, el('span', { style: `width:${share}%` }))];
 }
 
 // A monthly budget: what is left of it, from what this app has spent since the budget month began. Or the API credit that a
@@ -394,36 +394,35 @@ function budget(c, name = 'Budget', about = '') {
   const date = iso => new Date(iso).toLocaleDateString([], { month: 'short', day: 'numeric' });
   return el('div', { class: 'meters' },
     el('span', { class: 'name' }, name),
-    bar(share, `${name}: ${usd(left)} of ${usd(c.monthlyBudget)} left`),
-    el('span', { class: 'figure' }, `${usd(left)} left`),
+    ...bar(share, usd(left), `${name}: ${usd(left)} of ${usd(c.monthlyBudget)} left`),
     el('span', { class: 'reset muted' }, `${about}${usd(c.spentThisMonth)} of ${usd(c.monthlyBudget)} spent since `
       + `${date(c.budgetMonthStart)}, renews ${date(c.budgetResetsAt)}.`));
 }
 
 function meter(limit) {
+  // Most plans have no credits, so only having some is worth a row.
+  if (limit.unit === 'Credits' && limit.remaining <= 0) return [];
   const name = el('span', { class: 'name' }, limit.name);
   const reset = limit.resetsAt ? el('span', { class: 'reset muted' }, `Resets ${when(limit.resetsAt)}`) : null;
   if (limit.unit !== 'Percent') {
     const unit = { Requests: 'requests', Tokens: 'tokens', Credits: 'credits' }[limit.unit] ?? '';
-    return [name, el('span'), el('span', { class: 'figure' }, `${count(limit.remaining)} ${unit} left`), reset];
+    return [name, el('span', { class: 'figure' }, `${count(limit.remaining)} ${unit} left`), reset];
   }
   const left = Math.max(0, Math.min(100, limit.remaining));
-  return [name, bar(left, `${limit.name}: ${percent(left)} left`),
-    el('span', { class: 'figure' }, `${percent(left)} left`), limit.budgetUsd != null && money(limit), reset];
+  return [name, ...bar(left, percent(left), `${limit.name}: ${percent(left)} left`), limit.budgetUsd != null && money(limit), reset];
 }
 
 // The free resets saved up on a plan, which only Codex reports. Each fills the plan's windows up again when you use it.
 function resets({ resets: saved }) {
-  return saved ? [el('span', { class: 'name' }, 'resets'), el('span'),
-    el('span', { class: 'figure' }, `${count(saved.count)} available`),
-    saved.expiresAt && el('span', { class: 'reset muted' }, `Use by ${when(saved.expiresAt)}`)].filter(Boolean) : [];
+  return saved?.count ? [el('span', { class: 'name' }, 'resets'), el('span', { class: 'figure' }, `${count(saved.count)} available`),
+    saved.expiresAt && el('span', { class: 'reset muted' }, `Use by ${when(saved.expiresAt)}`)] : [];
 }
 
 // What only a page of claude.ai says: the resets saved up on a Claude plan, and whether its API credit has been claimed.
-function onClaudeAi(name, page) {
-  return [el('span', { class: 'name' }, name), el('span', { class: 'figure' },
+function onClaudeAi(pages) {
+  return el('span', { class: 'reset muted' }, 'On claude.ai: ', ...Object.entries(pages).flatMap(([name, page], i) => [i > 0 && ' · ',
     el('a', { href: `https://claude.ai/settings/${page}`, target: '_blank', rel: 'noopener',
-      title: 'Shows the account that your browser is signed in to on claude.ai.' }, 'Check on claude.ai'))];
+      title: 'Shows the account that your browser is signed in to on claude.ai.' }, name)]));
 }
 
 // In whole dollars, as Copilot works out what was used from a rounded percentage.
@@ -714,9 +713,8 @@ function renderPlans({ plans, checkedAt }) {
     p.sameAs && el('div', { class: 'status' }, el('span', { class: 'badge warning', 'aria-hidden': 'true' }, '!'),
       `Same login as ${p.sameAs}`),
     p.limits.length
-      ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter), ...resets(p),
-        ...(p.tool === 'Claude' ? onClaudeAi('resets', 'usage') : []),
-        ...(!p.apiCredit && ['Max', 'Ultra'].includes(p.login?.plan) ? onClaudeAi('API credit', 'billing') : []))
+      ? el('div', { class: 'meters' }, ...p.limits.flatMap(meter), ...resets(p), p.tool === 'Claude' && onClaudeAi({
+        resets: 'usage', ...(!p.apiCredit && ['Max', 'Ultra'].includes(p.login?.plan) && { 'API credit': 'billing' }) }))
       : el('div', {}, ...setup(p.tool)),
     p.apiCredit && (p.apiCredit.error
       ? el('p', { class: 'muted small path' }, `API credit: ${p.apiCredit.error}`) : budget(p.apiCredit, 'API credit', 'About ')))));

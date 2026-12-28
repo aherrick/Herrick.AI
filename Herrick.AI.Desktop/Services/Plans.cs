@@ -106,9 +106,21 @@ sealed class Plans(DesktopOptions options)
         }
         var usage = answer.Split('\n').Select(line => Sessions.Parse(line)?["response"]?["response"]?["rate_limits"])
             .OfType<JsonNode>().FirstOrDefault();
-        return new Plan("Claude", account.Name,
-            [.. (usage?["limits"] as JsonArray ?? []).OfType<JsonNode>().Select(Window), .. Credits(usage)],
-            login, account.SameAs, await credit);
+        return new Plan("Claude", account.Name, [.. Windows(usage), .. Credits(usage)], login, account.SameAs, await credit);
+    }
+
+    // What one model can use of the week, such as half of it for Fable, comes out of that same week. So it's listed only
+    // once it has been used and would run out before the week does, and then in percent of the week too.
+    static IEnumerable<Limit> Windows(JsonNode? usage)
+    {
+        List<Limit> windows = [.. (usage?["limits"] as JsonArray ?? []).OfType<JsonNode>().Select(Window)];
+        var week = windows.Find(window => window.Name == "7-day")?.Remaining ?? 100;
+        var shares = (usage?["weekly_scoped_shares"] as JsonArray ?? []).OfType<JsonNode>().ToLookup(
+            share => (int?)share["limit_index"],
+            share => (double?)share["allowance_percent_of_weekly"] - (double?)share["used_percent_of_weekly"]);
+        return windows
+            .Select((window, i) => window with { Remaining = shares[i].FirstOrDefault() ?? window.Remaining })
+            .Where((window, i) => !window.Name.Contains(' ') || windows[i].Remaining < 100 && window.Remaining < week);
     }
 
     // The credits you can buy to go on with once the plan runs out. Claude Code always says when they're used up, but how
