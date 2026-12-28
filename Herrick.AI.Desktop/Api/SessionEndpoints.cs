@@ -20,11 +20,12 @@ static class SessionEndpoints
             var (sessions, unreadable) = Sessions.Since(days is { } last
                 ? DateTimeOffset.UtcNow.AddDays(-Math.Clamp(last, 1, 365)) : DateTimeOffset.UnixEpoch, pinned);
             var done = db.DoneSessions();
-            // One that was gone on with since you were done with it can be on the list again.
-            var unfinished = sessions.Where(IsUnfinished).ToLookup(s => done.GetValueOrDefault(s.Id) > s.LastActive, s => s.Id);
+            // One that was gone on with since you were done with it isn't done any more.
+            var isDone = sessions.ToLookup(s => done.GetValueOrDefault(s.Id) > s.LastActive);
             return Results.Json(new
             {
-                sessions, unreadable, Sessions.RestartedAt, pinned, unfinished = unfinished[false], done = unfinished[true]
+                sessions, unreadable, Sessions.RestartedAt, pinned, done = isDone[true].Select(s => s.Id),
+                unfinished = isDone[false].Where(IsUnfinished).Select(s => s.Id)
             });
         });
         app.MapGet("/api/plans", async (Plans plans, bool? refresh) =>
@@ -39,9 +40,10 @@ static class SessionEndpoints
             var problem = session == null ? "That session isn't there any more." : await VsCode.Open(session, account);
             return problem == null ? Results.NoContent() : Results.BadRequest(new { error = new { message = problem } });
         });
-        app.MapPost("/api/sessions/{id}/done", (UsageDb db, string id) =>
+        // The ids of one session or many, in the body.
+        app.MapPost("/api/sessions/done", (UsageDb db, string[] ids, bool on) =>
         {
-            db.SaveDone(id);
+            db.SaveDone(ids, on);
             return Results.NoContent();
         });
         app.MapPost("/api/sessions/{id}/pin", (UsageDb db, string id, bool on) =>

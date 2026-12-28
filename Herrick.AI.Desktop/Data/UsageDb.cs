@@ -126,8 +126,15 @@ sealed class UsageDb
         transaction.Commit();
     });
 
-    public void SaveDone(string session) => Save(db => Run(db, "INSERT OR REPLACE INTO done_sessions VALUES ($id, $at)",
-        ("$id", session), ("$at", Time(DateTimeOffset.UtcNow))));
+    public void SaveDone(IEnumerable<string> sessions, bool on) => Save(db =>
+    {
+        using var transaction = db.BeginTransaction();
+        foreach (var session in sessions)
+            Run(db, on
+                ? "INSERT OR REPLACE INTO done_sessions VALUES ($id, $at)"
+                : "DELETE FROM done_sessions WHERE id = $id", ("$id", session), ("$at", Time(DateTimeOffset.UtcNow)));
+        transaction.Commit();
+    });
 
     /// <summary>The coding sessions you're done with, and since when.</summary>
     public Dictionary<string, DateTimeOffset> DoneSessions() => Query("SELECT id, at FROM done_sessions",

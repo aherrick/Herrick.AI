@@ -54,6 +54,8 @@
   .group > summary { margin: -16px; padding: 16px; color: inherit; }
   .group > summary::before { content: "+"; width: 12px; text-align: center; font-size: 18px; line-height: 1; }
   .group[open] > summary::before { content: "−"; }
+  /* The row stays as low as one without a button. */
+  .group > summary > button { margin: -7px 0; }
   .session { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--grid); }
   .session:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
   .session .title, .group .path { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
@@ -62,8 +64,8 @@
   #plans code { display: block; padding: 6px 10px; border-radius: 8px; background: var(--wash); font: 12px/1.45 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; user-select: all; }
   .session p { margin: 4px 0 0; overflow-wrap: anywhere; }
   .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  #lists > .head { margin: 32px 0 12px; }
-  #lists > .head > :last-child { margin-left: auto; }
+  .head:has(> h2) { margin: 32px 0 12px; }
+  .head > h2 ~ :last-child { margin-left: auto; }
   .head h2 { margin: 0; }
   .status { display: flex; align-items: center; gap: 6px; margin: 8px 0 12px; }
   .badge { display: inline-grid; flex: none; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-size: 11px; font-weight: 700; color: #ffffff; }
@@ -114,6 +116,8 @@
   #tooltip .tip-title { color: var(--ink-2); margin-bottom: 4px; }
   #tooltip .tip-row { display: flex; align-items: center; gap: 8px; }
   #tooltip strong { min-width: 3.5em; font-variant-numeric: tabular-nums; }
+  #undo { position: fixed; z-index: 10; bottom: 24px; left: 50%; translate: -50%; gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, .12); padding: 8px 8px 8px 14px; }
+  #undo:empty { display: none; }
   .lead { margin: -4px 0 12px; }
   footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--grid); }
   footer a, .figure a { color: inherit; }
@@ -202,6 +206,7 @@
   </footer>
 </main>
 <div id="tooltip" role="tooltip" hidden></div>
+<div id="undo" class="head" role="status"></div>
 
 <script>
 'use strict';
@@ -728,7 +733,7 @@ function renderSessions() {
       const text = [s.title, s.tool, s.account, s.model, s.folder, s.workingIn, s.asked, s.answer].join(' ').toLowerCase();
       return words.every(word => text.includes(word));
     });
-    $('found').replaceChildren(...sessionList('Search results', found),
+    $('found').replaceChildren(...sessionList('Search results', found, true),
       ...(found.length ? [] : [el('p', { class: 'muted', id: 'none' }, 'No sessions found.')]), ...missing);
     return;
   }
@@ -761,12 +766,39 @@ const isOpen = s => s.isOpen || s.status === 'working';
 const isUnfinished = s => state.sessions.unfinished.includes(s.id);
 
 // Once you're done with one, how it ended doesn't call for attention any more.
-const statusOf = s => state.sessions.done.includes(s.id) ? 'done' : s.status;
+const isDone = s => state.sessions.done.includes(s.id);
+const statusOf = s => isDone(s) ? 'done' : s.status;
 
 // Sessions in full under a heading of their own, or nothing when there are none.
 function sessionList(title, list, withDone) {
-  return list.length ? [el('h2', {}, title),
-    el('section', { class: 'card' }, ...list.map(s => session(s, true, s.folder, withDone)))] : [];
+  return list.length ? [el('div', { class: 'head' }, el('h2', {}, title), withDone && list.length > 1 && doneButton(list)),
+    el('section', { class: 'card' }, ...list.map(s => session(s, true, s.folder)))] : [];
+}
+
+// Marks a session as done, or a whole list, except for what's open. Nothing when there's none left to mark.
+function doneButton(list) {
+  const left = list.filter(s => !isOpen(s) && !isDone(s));
+  const button = el('button', { type: 'button',
+    title: "What's done isn't listed as unfinished, not after a restart either. It stays under Sessions." },
+    list.length > 1 ? 'Mark all as done' : 'Done');
+  button.addEventListener('click', () => markDone(left));
+  return left.length > 0 && button;
+}
+
+// Marks sessions as done, which can be undone for a while, or with on = false, as not done after all.
+let undoing;
+async function markDone(list, on = true) {
+  clearTimeout(undoing);
+  $('undo').replaceChildren();
+  const saved = await fetch(`/api/sessions/done?on=${on}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(list.map(s => s.id)) }).then(response => response.ok, () => false);
+  if (saved && on) {
+    const undo = el('button', { type: 'button' }, 'Undo');
+    undo.addEventListener('click', () => markDone(list, false));
+    $('undo').replaceChildren(`${list.length} ${list.length === 1 ? 'session' : 'sessions'} marked as done`, undo);
+    undoing = setTimeout(() => $('undo').replaceChildren(), 10000);
+  }
+  load();
 }
 
 // The agents that a session has at work, to follow what it's doing.
@@ -793,14 +825,15 @@ function groupCard(key, list) {
   const card = el('details', { class: 'card group', ...(state.expanded.has(key) && { open: '' }) },
     el('summary', { class: 'head' }, el('h3', {}, byTime ? key : list[0].folder.split('\\').filter(Boolean).at(-1)),
       el('span', { class: 'path muted small' }, !byTime && list[0].folder),
-      el('span', { class: 'muted small' }, `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${when(list[0].lastActive)}`)),
+      el('span', { class: 'muted small' }, `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${when(list[0].lastActive)}`),
+      doneButton(list)),
     ...list.map((s, i) => session(s, i === 0, byTime && s.folder)));
   card.addEventListener('toggle', () => state.expanded[card.open ? 'add' : 'delete'](key));
   return card;
 }
 
 // In full with what was asked and how the last reply ended, or only what it is.
-function session(s, full, folder, withDone) {
+function session(s, full, folder) {
   const [kind, mark] = SESSION_STATUS[statusOf(s)];
   const button = (text, account) => {
     const open = el('button', { type: 'button', ...(state.opening && { disabled: '' }),
@@ -811,8 +844,6 @@ function session(s, full, folder, withDone) {
   // The other Claude accounts you're signed in to, unless it's at work.
   const others = full && s.tool === 'Claude' && !['working', 'waiting'].includes(s.status)
     ? state.plans.filter(p => p.tool === 'Claude' && p.login && p.account !== s.account) : [];
-  const done = el('button', { type: 'button', title: 'Take it off this list. It stays under Sessions below.' }, 'Done');
-  done.addEventListener('click', () => post(s, 'done').then(load, load));
   const pin = el('button', { type: 'button', class: 'pin', title: isPinned(s) ? 'Unpin it' : 'Pin it to the top',
     'aria-label': 'Pin', 'aria-pressed': isPinned(s) }, '📌');
   pin.addEventListener('click', () => post(s, `pin?on=${!isPinned(s)}`).then(load, load));
@@ -822,7 +853,7 @@ function session(s, full, folder, withDone) {
       el('strong', { class: 'title' }, s.title ?? 'Untitled'),
       el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' },
         button(state.opening === s.id ? 'Opening…' : 'Open'), ...others.map(p => button(`Open on ${p.account}`, p.account)),
-        withDone && done, pin)),
+        doneButton([s]), pin)),
     el('p', { class: 'muted small' }, about.filter(Boolean).join(' · ')),
     full && s.asked && s.asked !== s.title && el('p', {}, el('span', { class: 'muted' }, 'You: '), s.asked),
     full && s.answer && el('p', {}, el('span', { class: 'muted' }, `${s.tool}: `), s.answer));
