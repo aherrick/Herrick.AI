@@ -22,7 +22,11 @@ sealed record Plan(string Tool, string? Account, IReadOnlyList<Limit> Limits, Cl
 sealed class Plans(DesktopOptions options)
 {
     // Herrick.AI checks these two itself. A connection needs a model, though no prompt is ever sent to these.
-    readonly HerrickAI others = new(new Settings { OpenAI = new("none", Cli: [new()]), Copilot = new("none", Cli: [new()]) });
+    readonly Dictionary<string, HerrickAI> others = new()
+    {
+        ["Codex"] = new(new Settings { OpenAI = new("none", Cli: [new()]) }),
+        ["Copilot"] = new(new Settings { Copilot = new("none", Cli: [new()]) })
+    };
     readonly SemaphoreSlim gate = new(1, 1);
     IReadOnlyList<Plan> latest = [];
     DateTimeOffset checkedAt;
@@ -38,15 +42,16 @@ sealed class Plans(DesktopOptions options)
         {
             if (refresh || DateTimeOffset.UtcNow - checkedAt >= options.PollInterval || !HasEveryLogin())
             {
-                var claude = Task.WhenAll(ClaudeAccount.All().Select(Claude));
-                var rest = await others.GetAvailabilityAsync(refresh: true);
-                latest =
-                [
-                    .. await claude,
-                    .. rest.Select(c => new Plan(c.Route.Provider == "openai" ? "Codex" : "Copilot", null, c.Limits,
-                        Resets: c.Resets))
-                ];
+                latest = await Task.WhenAll(ClaudeAccount.All().Select(Claude)
+                    .Concat(others.Keys.Select(tool => Other(tool, refresh: true))));
                 checkedAt = DateTimeOffset.UtcNow;
+            }
+            else
+            {
+                // Right after a restart, these CLIs can take longer to start than Herrick.AI waits for them. So one that
+                // reported nothing is asked again before the rest are, though not within a minute.
+                latest = await Task.WhenAll(latest.Select(plan => others.ContainsKey(plan.Tool) && plan.Limits.Count == 0
+                    ? Other(plan.Tool, refresh: false) : Task.FromResult(plan)));
             }
             return (latest, checkedAt);
         }
@@ -54,6 +59,12 @@ sealed class Plans(DesktopOptions options)
         {
             gate.Release();
         }
+    }
+
+    async Task<Plan> Other(string tool, bool refresh)
+    {
+        var reading = (await others[tool].GetAvailabilityAsync(refresh)).Single();
+        return new Plan(tool, null, reading.Limits, Resets: reading.Resets);
     }
 
     // Whether the last reading is of the Claude accounts as they are now. It isn't when you've just added one.

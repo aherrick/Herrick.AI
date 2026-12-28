@@ -686,7 +686,8 @@ function setup(tool) {
   const say = text => el('p', { class: 'muted small' }, text);
   if (!SETUP[tool]) return [say('No allowance reported. Check that it is installed and signed in.')];
   const { install, signIn, vsCode } = SETUP[tool];
-  return [say(`No allowance reported. It's read from the ${tool} CLI. To install that, run in a terminal:`), el('code', {}, install),
+  return [say(`No allowance reported. It's asked for again every minute or two, as the ${tool} CLI can be too slow right after a `
+      + "restart. If that isn't installed, run in a terminal:"), el('code', {}, install),
     // A terminal that was open during the install doesn't know the new command yet.
     say('Then sign in, from a new terminal window:'), el('code', {}, signIn),
     say(`When that's done, press Check allowances now. ${vsCode}`)];
