@@ -147,6 +147,7 @@
       <h2>Plan allowance left</h2>
       <div class="cards" id="plans"></div>
       <div id="pinned"></div>
+      <div id="open"></div>
       <div id="unfinished"></div>
       <div class="head">
         <h2>Sessions</h2>
@@ -732,14 +733,18 @@ function renderSessions() {
     return;
   }
   $('pinned').replaceChildren(...sessionList('Pinned', sessions.filter(isPinned)));
+  const others = sessions.filter(s => !isPinned(s));
+  // Those that need you go first.
+  const open = others.filter(isOpen).sort((a, b) => isUnfinished(b) - isUnfinished(a));
+  $('open').replaceChildren(...sessionList('Open now', open));
   // Right after a search, the ones from before the period are still here.
-  const recent = sessions.filter(s => !isPinned(s) && Date.now() - new Date(s.lastActive) < state.days * 24 * HOUR);
+  const recent = others.filter(s => !isOpen(s) && Date.now() - new Date(s.lastActive) < state.days * 24 * HOUR);
   $('unfinished').replaceChildren(...sessionList('Unfinished', recent.filter(isUnfinished), true));
   const groups = Map.groupBy(recent.filter(s => !isUnfinished(s)), s => state.group === 'time'
     ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : s.folder.toLowerCase());
   $('groups').replaceChildren(
     ...[...groups].map(([key, list]) => groupCard(key, list)),
-    ...(recent.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]), ...missing);
+    ...(recent.length || open.length ? [] : [el('p', { class: 'muted' }, 'No sessions in this period.')]), ...missing);
 }
 
 // The words in the search box, all of which a session must have somewhere.
@@ -748,7 +753,11 @@ const searched = () => $('search').value.toLowerCase().split(/\s+/).filter(Boole
 // These come first, whatever the period.
 const isPinned = s => state.sessions.pinned.includes(s.id);
 
-// These come next, until they're gone on with or you press Done. Opening one doesn't take it off.
+// These come next, even when they've been idle for longer than the period. Codex doesn't say which of its sessions are open,
+// but one that is working is.
+const isOpen = s => s.isOpen || s.status === 'working';
+
+// Then these, until they're gone on with or you press Done. One that was only opened is back here once it's closed.
 const isUnfinished = s => state.sessions.unfinished.includes(s.id);
 
 // Once you're done with one, how it ended doesn't call for attention any more.
@@ -760,11 +769,8 @@ function sessionList(title, list, withDone) {
     el('section', { class: 'card' }, ...list.map(s => session(s, true, s.folder, withDone)))] : [];
 }
 
-// The agents that some sessions have at work, to follow what those are doing.
-function withAgents(list) {
-  const agents = list.reduce((sum, s) => sum + s.agents, 0);
-  return agents ? ` with ${agents} ${agents === 1 ? 'agent' : 'agents'}` : '';
-}
+// The agents that a session has at work, to follow what it's doing.
+const withAgents = s => s.agents ? ` with ${s.agents} ${s.agents === 1 ? 'agent' : 'agents'}` : '';
 
 // How it ended or what it's doing. For one that its plan's limit stopped, also when it can go on: something else can have
 // used up the plan again since then.
@@ -778,22 +784,17 @@ function describe(s) {
     return until > Date.now() ? `${text} until ${when(until)}` : `${text}, can go on now`;
   }
   // The others on the list say by themselves why they're there.
-  return isUnfinished(s) && kind === 'off' ? `${text}, nothing new since the restart at ${when(state.sessions.restartedAt)}` : text + withAgents([s]);
+  return isUnfinished(s) && kind === 'off' ? `${text}, nothing new since the restart at ${when(state.sessions.restartedAt)}` : text + withAgents(s);
 }
 
-// A folder's sessions, or those of a stretch of time. It can be collapsed, so its row says what is open in it.
+// A folder's sessions, or those of a stretch of time. It can be collapsed.
 function groupCard(key, list) {
   const byTime = state.group === 'time';
-  // Codex doesn't say which of its sessions are open, but one that is working is.
-  const open = Object.groupBy(list.filter(s => s.isOpen || s.status === 'working'), statusOf);
   const card = el('details', { class: 'card group', ...(state.expanded.has(key) && { open: '' }) },
     el('summary', { class: 'head' }, el('h3', {}, byTime ? key : list[0].folder.split('\\').filter(Boolean).at(-1)),
       el('span', { class: 'path muted small' }, !byTime && list[0].folder),
-      ...Object.entries(SESSION_STATUS).filter(([status]) => open[status]).map(([status, [kind, mark, text]]) =>
-        el('span', { class: 'legend-item small' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
-          `${open[status].length} ${text.toLowerCase()}${withAgents(open[status])}`)),
       el('span', { class: 'muted small' }, `${list.length} ${list.length === 1 ? 'session' : 'sessions'} · ${when(list[0].lastActive)}`)),
-    ...list.map((s, i) => session(s, i === 0 || s.isOpen, byTime && s.folder)));
+    ...list.map((s, i) => session(s, i === 0, byTime && s.folder)));
   card.addEventListener('toggle', () => state.expanded[card.open ? 'add' : 'delete'](key));
   return card;
 }

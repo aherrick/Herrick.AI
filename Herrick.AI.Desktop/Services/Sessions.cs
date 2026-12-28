@@ -43,8 +43,8 @@ static partial class Sessions
     public static DateTimeOffset RestartedAt => DateTimeOffset.UtcNow.AddMilliseconds(-Environment.TickCount64);
 
     /// <summary>
-    /// The sessions active since a time, and those with the given ids however old they are, latest first. Also how many
-    /// transcripts couldn't be read.
+    /// The sessions active since a time, those still open that have been idle for up to a week longer, and those with the
+    /// given ids however old they are, latest first. Also how many transcripts couldn't be read.
     /// </summary>
     public static (IReadOnlyList<Session> Sessions, int Unreadable) Since(DateTimeOffset since,
         params IReadOnlyCollection<string> ids)
@@ -75,7 +75,8 @@ static partial class Sessions
             {
                 try
                 {
-                    if (read(path) is { } session && (session.LastActive >= since || ids.Contains(session.Id)))
+                    if (read(path) is { } session &&
+                        (session.LastActive >= since || session.IsOpen || ids.Contains(session.Id)))
                     {
                         found.Add(session);
                     }
