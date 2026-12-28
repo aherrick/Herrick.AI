@@ -52,6 +52,8 @@
   .session .title { flex: 1; min-width: 12em; overflow-wrap: anywhere; }
   /* Below the title, which has a badge before it. */
   .session p { margin: 4px 0 0 26px; overflow-wrap: anywhere; }
+  /* Under the name of its folder, which stands out more. */
+  .rows .rows .title { font-weight: 500; }
   .pin[aria-pressed="false"] { filter: grayscale(1); }
   .pin[aria-pressed="true"] { border-color: var(--ink); }
   /* All of a folder's row opens it. */
@@ -62,6 +64,12 @@
   /* The row stays as low as one without a button. */
   .group > summary button { margin: -7px 0; }
   .group > .rows { margin: 0 0 0 20px; }
+  /* What's open in a folder. A strip with its name sets it apart, so only its own sessions have lines between them. */
+  .folder { padding: 4px 0 0; border-top: 0; }
+  .folder > .head { gap: 4px 8px; margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--wash); }
+  .folder > .head > .path { flex: 1; min-width: 12em; }
+  .folder > .rows { margin: 0 0 0 10px; }
+  .folder > .rows > :first-child { border-top: 0; }
   /* What's in the rows lines up, whether they have a button or not. */
   @media (min-width: 641px) {
     .group .time { width: 136px; text-align: right; }
@@ -705,7 +713,7 @@ const SESSION_STATUS = {
   'working': ['busy', '…', 'Working now'],
   'waiting': ['warning', '!', 'Open, waiting for you'],
   'idle': ['off', '✓', 'Replied, still open'],
-  'replied': ['off', '✓', 'Closed after its reply'],
+  'replied': ['off', '✓', 'Replied'],
   'cut off': ['warning', '!', 'Cut off partway through'],
   'limit': ['warning', '!', "Stopped at the plan's limit"],
   'stopped': ['off', '–', 'Stopped by you'],
@@ -734,7 +742,7 @@ function renderSessions() {
   const others = sessions.filter(s => !isPinned(s));
   // Those that need you go first.
   const open = others.filter(isOpen).sort((a, b) => isUnfinished(b) - isUnfinished(a));
-  show('open', 'Open now', open);
+  $('open').replaceChildren(...(open.length ? [openCard(open)] : []));
   // Right after a search, the ones from before the period are still here.
   const recent = others.filter(s => !isOpen(s) && Date.now() - new Date(s.lastActive) < state.days * 24 * HOUR);
   show('unfinished', 'Unfinished', recent.filter(isUnfinished), true);
@@ -742,7 +750,7 @@ function renderSessions() {
   const done = rest.length > 1 && doneButton(rest);
   $('done').replaceChildren(...(done ? [done, divider()] : []));
   const groups = Map.groupBy(rest, s => state.group === 'time'
-    ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : s.folder.toLowerCase());
+    ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : folderKey(s));
   $('groups').replaceChildren(
     ...[...groups].map(([key, list]) => groupRow(key, list)),
     ...(rest.length ? [] : [el('p', { class: 'muted' }, sessions.length ? 'No other sessions in this period.' : 'No sessions in this period.')]),
@@ -765,6 +773,21 @@ const isUnfinished = s => state.sessions.unfinished.includes(s.id);
 // Once you're done with one, how it ended doesn't call for attention any more.
 const isDone = s => state.sessions.done.includes(s.id);
 const statusOf = s => isDone(s) ? 'done' : s.status;
+
+// A folder goes by its last part. Tools don't agree on the case of a path.
+const folderKey = s => s.folder.toLowerCase();
+const folderName = s => s.folder.split('\\').filter(Boolean).at(-1);
+const sessionCount = list => `${list.length} ${list.length === 1 ? 'session' : 'sessions'}`;
+
+// What's open in each folder, as that's what a VS Code window has open. The folder of the session that comes first is first.
+function openCard(list) {
+  const folders = [...Map.groupBy(list, folderKey).values()];
+  return el('section', { class: 'card' }, el('div', { class: 'head' }, el('h2', {}, 'Open now')),
+    el('div', { class: 'rows' }, ...folders.map(sessions => el('section', { class: 'folder' },
+      el('div', { class: 'head' }, el('h3', {}, folderName(sessions[0])), el('span', { class: 'path muted small' }, sessions[0].folder),
+        el('span', { class: 'muted small' }, sessionCount(sessions))),
+      el('div', { class: 'rows' }, ...sessions.map(s => session(s, true)))))));
+}
 
 // Sessions in full, in a card of their own.
 function sessionCard(title, list, withDone) {
@@ -796,7 +819,7 @@ async function markDone(list, on = true) {
   if (saved && on) {
     const undo = el('button', { type: 'button' }, 'Undo');
     undo.addEventListener('click', () => markDone(list, false));
-    $('undo').replaceChildren(`${list.length} ${list.length === 1 ? 'session' : 'sessions'} marked as done`, undo);
+    $('undo').replaceChildren(`${sessionCount(list)} marked as done`, undo);
     undoing = setTimeout(() => $('undo').replaceChildren(), 10000);
   }
   load();
@@ -824,9 +847,9 @@ function describe(s) {
 function groupRow(key, list) {
   const byTime = state.group === 'time';
   const row = el('details', { class: 'group', ...(state.expanded.has(key) && { open: '' }) },
-    el('summary', {}, el('h3', { class: 'fold' }, byTime ? key : list[0].folder.split('\\').filter(Boolean).at(-1)),
+    el('summary', {}, el('h3', { class: 'fold' }, byTime ? key : folderName(list[0])),
       el('span', { class: 'path muted small' }, !byTime && list[0].folder),
-      el('span', { class: 'muted small' }, `${list.length} ${list.length === 1 ? 'session' : 'sessions'}`),
+      el('span', { class: 'muted small' }, sessionCount(list)),
       el('span', { class: 'time muted small' }, when(list[0].lastActive)),
       el('span', { class: 'action' }, doneButton(list))),
     el('div', { class: 'rows' }, ...list.map((s, i) => session(s, i === 0, byTime && s.folder))));

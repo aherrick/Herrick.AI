@@ -18,7 +18,10 @@ namespace Herrick.AI.Desktop.Services;
 /// "working"; "waiting" for you partway, such as for a permission; "idle", when it replied and is still open; "replied",
 /// when it's closed; "cut off" partway through a reply; "limit" when its plan ran out; "stopped" by you; or "error".
 /// </param>
-/// <param name="IsOpen">Whether it's open now. Codex doesn't record that, so its sessions never are.</param>
+/// <param name="IsOpen">
+/// Whether it's open now. Codex doesn't record that, so its sessions never are, and Copilot's only while they're at work or
+/// wait for you.
+/// </param>
 /// <param name="Asked">The start of your last prompt.</param>
 /// <param name="Answer">The end of its last reply, which is where it says what comes next.</param>
 /// <param name="LimitedUntil">When the limit that stopped it is over, if one did.</param>
@@ -304,8 +307,9 @@ static partial class Sessions
         {
             return null;
         }
-        // The lock is named after the process that has the session open: inuse.1234.lock.
-        var isOpen = Directory.EnumerateFiles(Path.GetDirectoryName(path) ?? "", "inuse.*.lock").Any(file =>
+        // The lock is named after the process that has the session: inuse.1234.lock. VS Code has one for all its windows, which
+        // keeps a session after the reply too, whether or not its chat is still open. So that alone doesn't make it open.
+        var isHeld = Directory.EnumerateFiles(Path.GetDirectoryName(path) ?? "", "inuse.*.lock").Any(file =>
             int.TryParse(Path.GetFileName(file).Split('.')[1], out var pid) && IsHeld(file, pid));
         return FromEnd(path, lines =>
         {
@@ -315,6 +319,11 @@ static partial class Sessions
             foreach (var line in lines)
             {
                 var type = (string?)line["type"] ?? "";
+                // In autopilot mode, this ends its reply instead of a message.
+                if (type == "session.task_complete")
+                {
+                    turn ??= "replied";
+                }
                 // Closing VS Code writes to every session it had open, which isn't work on them.
                 if (type.StartsWith("session.", StringComparison.Ordinal))
                 {
@@ -335,7 +344,8 @@ static partial class Sessions
                         break;
                     case "user.message":
                         turn ??= "unfinished";
-                        asked ??= (string?)data?["content"];
+                        // In that mode it also tells itself to go on, as if you had.
+                        asked ??= (bool?)data?["isAutopilotContinuation"] == true ? null : (string?)data?["content"];
                         break;
                     case "assistant.message":
                         // A message that asks for tools goes on once they have run.
@@ -349,7 +359,8 @@ static partial class Sessions
                     break;
                 }
             }
-            var doing = !isOpen || turn != "unfinished" ? null : waits == true ? "waiting" : "busy";
+            var doing = !isHeld || turn != "unfinished" ? null : waits == true ? "waiting" : "busy";
+            var isOpen = doing != null;
             return at is not { } time || turn == null ? null : new Session(id, id, "Copilot", null, folder, null,
                 Start(title, 100), model, time, Status(turn, isOpen, doing), isOpen, Start(asked), End(answer));
         });
