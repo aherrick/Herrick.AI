@@ -20,10 +20,23 @@ static class FakeCli
     public static readonly string Exe = Path.Combine(AppContext.BaseDirectory,
         "Herrick.AI.Tests" + (OperatingSystem.IsWindows() ? ".exe" : ""));
 
+    /// <summary>The folder VS Code keeps its own copilot in, which only starts the CLI.</summary>
+    public const string Shim = "copilot-shim";
+
+    /// <summary>Copies the test program, with all it needs, to stand in for a CLI that's found by its folder and name.</summary>
+    public static void CopyTo(string folder, string name)
+    {
+        Directory.CreateDirectory(folder);
+        foreach (var file in Directory.EnumerateFiles(AppContext.BaseDirectory))
+            File.Copy(file, Path.Combine(folder, file == Exe ? name : Path.GetFileName(file)));
+    }
+
     /// <summary>Answers as the CLI its arguments belong to. A nonzero exit code means an argument was wrong.</summary>
     public static async Task<int> RunAsync(string[] args)
     {
         if (args.Length == 0) return 3;
+        // VS Code's own copilot, with no CLI to start.
+        if (new DirectoryInfo(AppContext.BaseDirectory).Name == Shim) return 127;
         if (Environment.GetEnvironmentVariable(HomeTrace) is { Length: > 0 } homes)
             await File.AppendAllTextAsync(homes, JsonSerializer.Serialize(new
             {

@@ -88,6 +88,26 @@ public class CopilotTests : OfflineTest
     }
 
     [Fact]
+    public async Task VsCodeReadsTheAllowanceWithoutTheCli()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "VS Code is looked for only on Windows.");
+        SignIn();
+        var vsCode = Path.Combine(Folder, "VS Code");
+        string bin = Path.Combine(vsCode, "bin"), shim = Path.Combine(bin, FakeCli.Shim);
+        FakeCli.CopyTo(shim, "copilot.exe");
+        File.WriteAllText(Path.Combine(bin, "code.cmd"), "");
+        SetVariable("PATH", string.Join(Path.PathSeparator, shim, bin, Environment.GetEnvironmentVariable("PATH")));
+        var ai = new HerrickAI(new() { Copilot = new("test-model", Cli: [new()]) });
+        var before = (await ai.GetAvailabilityAsync(refresh: true))[0].Limits;
+
+        FakeCli.CopyTo(Path.Combine(vsCode, "1a2b3c4d5e", "resources", "app", "node_modules.asar.unpacked", "@microsoft",
+            "copilot-sdk-win32-x64", "prebuilds", "win32-x64"), "copilot-runtime.exe");
+        var after = (await ai.GetAvailabilityAsync(refresh: true))[0].Limits;
+        Assert.True(before is [] && after is [{ Name: "1-month", Remaining: 42.7 }],
+            "When VS Code's copilot has no CLI to start, the runtime of VS Code's own Copilot reads the allowance");
+    }
+
+    [Fact]
     public async Task CopilotNeedsASignIn()
     {
         var failed = await Assert.ThrowsAsync<UnavailableException>(() =>

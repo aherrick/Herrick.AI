@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -8,7 +9,8 @@ namespace Herrick.AI.Providers;
 /// The GitHub Copilot CLI signed in to a Copilot plan. Each prompt runs over ACP in a fresh session with no tools, so
 /// its answer streams as it is written, images included. Copilot runs in a temporary home of its own, with only your
 /// sign-in copied in, so prompts stay out of your Copilot sessions, plugins and memories. Its headless server reads
-/// the plan's monthly allowance for free. A home is the Copilot folder that holds another account's sign-in.
+/// the plan's monthly allowance for free, and without the CLI, so does the Copilot inside VS Code. A home is the Copilot
+/// folder that holds another account's sign-in.
 /// </summary>
 internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
 {
@@ -24,7 +26,41 @@ internal sealed class CopilotCli(Route route) : Provider(route), IQuotaCheck
 
     public async Task<Quota?> ReadQuotaAsync(Call call, CancellationToken ct)
     {
-        using var process = call.Start(Exe, ["--headless", "--no-auto-update", "--stdio"], Isolated(call));
+        var home = Isolated(call);
+        try { return await ReadQuotaAsync(Exe, call, home, ct); }
+        // The CLI isn't there, or it's the copilot that VS Code puts on the PATH, which only starts the CLI.
+        catch (Exception e) when (CliPath == null && e is Miss or IOException or Win32Exception)
+        {
+            if (InVsCode() is not { } runtime) throw;
+            return await ReadQuotaAsync(runtime, call, home, ct);
+        }
+    }
+
+    /// <summary>
+    /// The newest runtime that VS Code or VS Code Insiders has for its own Copilot, or null. It takes no prompts, and VS
+    /// Code keeps its sign-in to itself, so it needs the GitHub CLI's. It's looked for only on Windows.
+    /// </summary>
+    static string? InVsCode()
+    {
+        try
+        {
+            // The command is in VS Code's bin folder. Beside that is a folder for the version, named after its commit.
+            return new[] { "code.cmd", "code-insiders.cmd" }
+                .Select(command => Path.GetDirectoryName(Path.GetDirectoryName(Call.OnPath(command))))
+                .OfType<string>()
+                .SelectMany(folder => Directory.EnumerateDirectories(folder))
+                .Select(version => Path.Combine(version, "resources", "app", "node_modules.asar.unpacked", "@microsoft"))
+                .Where(Directory.Exists)
+                .SelectMany(sdk => Directory.EnumerateFiles(sdk, "copilot-runtime.exe", SearchOption.AllDirectories))
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    static async Task<Quota?> ReadQuotaAsync(string exe, Call call, Dictionary<string, string> home, CancellationToken ct)
+    {
+        using var process = call.Start(exe, ["--headless", "--no-auto-update", "--stdio"], home);
         // Drain stderr so the server cannot stall on a full pipe.
         var stderr = process.StandardError.ReadToEndAsync(ct);
         try
