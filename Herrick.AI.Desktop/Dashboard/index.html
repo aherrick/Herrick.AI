@@ -34,10 +34,21 @@
   .muted { color: var(--ink-2); }
   .small { font-size: 12px; }
   .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
-  .range { display: flex; gap: 4px; }
   button, #search { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; outline-color: var(--ink); }
+  /* A button's look says what kind it is. One that does something has an outline, those to pick one of share theirs, and
+     those that only fold the page have none. A divider goes between two kinds side by side, and on a session between
+     opening it and marking it. */
   button { cursor: pointer; }
+  .buttons { display: flex; align-items: center; gap: 4px; }
+  .choice { display: flex; background: var(--surface); border-radius: 8px; box-shadow: inset 0 0 0 1px var(--border); }
+  .choice button, .quiet { background: none; border-color: transparent; }
+  .quiet { color: var(--ink-2); }
+  .divider { flex: none; width: 1px; height: 18px; background: var(--axis); }
+  .buttons > .divider { margin: 0 4px; }
+  /* In a narrow window, the button after it starts a line of its own. */
+  @media (max-width: 470px) { .filters > .divider { display: none; } }
   button:hover { background: var(--wash); }
+  .quiet:hover { color: var(--ink); }
   button[aria-pressed="true"] { border-color: var(--ink); font-weight: 600; }
   button:disabled { cursor: default; opacity: .6; }
   .pin[aria-pressed="false"] { filter: grayscale(1); }
@@ -128,17 +139,18 @@
 <main id="app">
   <div class="head">
     <h1>Herrick.AI</h1>
-    <div class="range" role="group" aria-label="View">
+    <div class="choice" role="group" aria-label="View">
       <button type="button" data-view="usage">Usage</button>
       <button type="button" data-view="sessions">Sessions</button>
     </div>
   </div>
   <div class="filters">
-    <div class="range" role="group" aria-label="Period">
+    <div class="choice" role="group" aria-label="Period">
       <button type="button" data-days="1">24 hours</button>
       <button type="button" data-days="7">7 days</button>
       <button type="button" data-days="30">30 days</button>
     </div>
+    <span class="divider"></span>
     <button type="button" id="check">Check allowances now</button>
     <span class="muted" id="checked"></span>
   </div>
@@ -155,13 +167,14 @@
       <div id="unfinished"></div>
       <div class="head">
         <h2>Sessions</h2>
-        <div class="range" role="group" aria-label="Group by">
+        <div class="choice" role="group" aria-label="Group by">
           <button type="button" data-group="folder">By folder</button>
           <button type="button" data-group="time">By time</button>
         </div>
-        <div class="range">
-          <button type="button" id="collapse">Collapse all</button>
-          <button type="button" id="show">Show all</button>
+        <div class="buttons">
+          <div class="buttons" id="done"></div>
+          <button type="button" class="quiet" id="collapse">Collapse all</button>
+          <button type="button" class="quiet" id="show">Show all</button>
         </div>
       </div>
       <div id="groups"></div>
@@ -746,7 +759,10 @@ function renderSessions() {
   // Right after a search, the ones from before the period are still here.
   const recent = others.filter(s => !isOpen(s) && Date.now() - new Date(s.lastActive) < state.days * 24 * HOUR);
   $('unfinished').replaceChildren(...sessionList('Unfinished', recent.filter(isUnfinished), true));
-  const groups = Map.groupBy(recent.filter(s => !isUnfinished(s)), s => state.group === 'time'
+  const rest = recent.filter(s => !isUnfinished(s));
+  const done = rest.length > 1 && doneButton(rest);
+  $('done').replaceChildren(...(done ? [done, divider()] : []));
+  const groups = Map.groupBy(rest, s => state.group === 'time'
     ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : s.folder.toLowerCase());
   $('groups').replaceChildren(
     ...[...groups].map(([key, list]) => groupCard(key, list)),
@@ -785,6 +801,9 @@ function doneButton(list) {
   button.addEventListener('click', () => markDone(left));
   return left.length > 0 && button;
 }
+
+// Between two kinds of buttons.
+const divider = () => el('span', { class: 'divider' });
 
 // Marks sessions as done, which can be undone for a while, or with on = false, as not done after all.
 let undoing;
@@ -852,9 +871,9 @@ function session(s, full, folder) {
   return el('article', { class: 'session' },
     el('div', { class: 'head' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark),
       el('strong', { class: 'title' }, s.title ?? 'Untitled'),
-      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'range' },
+      el('span', { class: 'muted small' }, when(s.lastActive)), el('div', { class: 'buttons' },
         button(state.opening === s.id ? 'Opening…' : 'Open'), ...others.map(p => button(`Open on ${p.account}`, p.account)),
-        doneButton([s]), pin)),
+        divider(), doneButton([s]), pin)),
     el('p', { class: 'muted small' }, about.filter(Boolean).join(' · ')),
     full && s.asked && s.asked !== s.title && el('p', {}, el('span', { class: 'muted' }, 'You: '), s.asked),
     full && s.answer && el('p', {}, el('span', { class: 'muted' }, `${s.tool}: `), s.answer));
