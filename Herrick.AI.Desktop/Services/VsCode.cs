@@ -104,14 +104,14 @@ static class VsCode
             window["workspaceFolders"] is JsonArray folders &&
             folders.Any(open => Sessions.IsSameFolder((string?)open, folder)));
 
-    // Installs Herrick.AI's extension, unless this version is there already. VS Code takes one as a zip, with its files in a
-    // folder named extension.
+    // Installs Herrick.AI's extension, unless this version is there already, or a newer one, which VS Code would keep. VS Code
+    // takes one as a zip, with its files in a folder named extension.
     static async Task<bool> Install(string scheme, string exe)
     {
         using var manifest = Open("package.json");
-        var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), $".{scheme}",
-            "extensions", $"{Extension}-{JsonNode.Parse(manifest)?["version"]}");
-        if (Directory.Exists(installed))
+        var version = Version.Parse($"{JsonNode.Parse(manifest)?["version"]}");
+        var extensions = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), $".{scheme}", "extensions");
+        if (IsInstalled())
         {
             return true;
         }
@@ -128,13 +128,17 @@ static class VsCode
         // code.cmd, or code-insiders.cmd.
         var cli = Path.Combine(Path.GetDirectoryName(exe) ?? "", "bin", scheme.Replace("vscode", "code") + ".cmd");
         using var process = Process.Start(new ProcessStartInfo(cli, ["--install-extension", package]) { CreateNoWindow = true });
-        if (!await Until(() => Directory.Exists(installed), seconds: 30))
+        if (!await Until(IsInstalled, seconds: 30))
         {
             return false;
         }
         // The windows that are open start to use it a moment later.
         await Task.Delay(3000);
         return true;
+
+        // Each version has a folder of its own there.
+        bool IsInstalled() => Directory.Exists(extensions) && Directory.EnumerateDirectories(extensions, $"{Extension}-*")
+            .Any(folder => Version.TryParse(Path.GetFileName(folder)[$"{Extension}-".Length..], out var found) && found >= version);
 
         static Stream Open(string name) => typeof(VsCode).Assembly.GetManifestResourceStream("VsCode/" + name)
             ?? throw new InvalidOperationException("The VS Code extension is missing from the build.");
