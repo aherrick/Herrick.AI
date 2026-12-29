@@ -40,7 +40,7 @@ function use(account) {
   }
   context.workspaceState.update("account", account);
   status.text = `$(account) Claude: ${account}`;
-  // Not what was left on the account from before.
+  // Not the list from before, as that has another account as this window's.
   status.tooltip = "Checking what's left…";
   describe();
 }
@@ -53,15 +53,24 @@ const plans = () => fetch("http://localhost:7341/api/plans").then(response => re
 // The plan's own limits, such as 5-hour and 7-day. One model's, such as 7-day opus, are left out to keep it short.
 const limits = plan => plan?.limits.filter(({ name }) => !name.includes(" ")) ?? [];
 
-// Shows who the account is and what's left on it when you point at the status bar item.
+// Shows every account when you point at the status bar item, this window's first: who it is, and what's left on it.
 async function describe() {
-  const plan = (await plans())[current()];
+  const known = await plans(), used = current();
   const day = time => new Date(time).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
-  status.tooltip = plan ? [
-    [plan.login?.email, plan.login?.plan].filter(Boolean).join(" · "),
-    ...limits(plan).map(limit => `${limit.name}: ${Math.round(limit.remaining)}% left${limit.resetsAt ? `, resets ${day(limit.resetsAt)}` : ""}`),
-    plan.sameAs && `⚠ Same login as ${plan.sameAs}`
-  ].filter(Boolean).join("\n") : status.name;
+  const about = account => {
+    const plan = known[account], left = limits(plan);
+    return [
+      account === used ? `${account} (this window)` : account,
+      [plan?.login?.email, plan?.login?.plan].filter(Boolean).join(" · "),
+      ...left.map(({ name, remaining, resetsAt }) =>
+        `${name}: ${Math.round(remaining)}% left${resetsAt ? `, resets ${day(resetsAt)}` : ""}`),
+      !isSignedIn(account) ? "Not signed in" : plan && !left.length && "No allowance reported",
+      plan?.sameAs && `⚠ Same login as ${plan.sameAs}`
+    ].filter(Boolean).join("\n");
+  };
+  const others = Object.keys(accounts()).filter(account => account !== used);
+  status.tooltip = [...[used, ...others].map(about),
+    !Object.keys(known).length && "Start Herrick.AI to see what's left."].filter(Boolean).join("\n\n");
 }
 
 // Uses an account from now on, in the sessions open here too. Those still working stay on theirs.
