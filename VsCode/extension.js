@@ -1,13 +1,24 @@
 // Chooses which Claude account this window uses. Claude Code keeps an account in a folder, and CLAUDE_CONFIG_DIR says which.
 // Its extension runs in this same process and reads that variable whenever it starts a session or looks one up. So setting
 // it here is enough, and nothing reloads. A session that's open already keeps the account its process started with, so that
-// process is ended, and the session's next message starts another.
+// process is ended, once it's done, and the session's next message starts another.
 const vscode = require("vscode");
+const diagnostics = require("diagnostics_channel");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const readline = require("readline");
+const { PassThrough } = require("stream");
 
-let context, status;
+let context, status, timer, chosenAt;
+
+// What a session's file doesn't say, by its process: what it runs in the background, when that last changed or you last wrote,
+// and when it can move.
+const said = new WeakMap();
+
+// The sessions that moved, by their id, each with the account it's on now. They have no process until your next message, so
+// this is how they're found if you choose another account before that.
+const moved = new Map();
 
 const list = folder => fs.existsSync(folder) ? fs.readdirSync(folder).map(name => path.join(folder, name)) : [];
 
@@ -38,6 +49,7 @@ function use(account) {
     process.env.CLAUDE_CONFIG_DIR = accounts()[account];
     terminals.replace("CLAUDE_CONFIG_DIR", accounts()[account]);
   }
+  chosenAt = Date.now();
   context.workspaceState.update("account", account);
   status.text = `$(account) Claude: ${account}`;
   // Not the list from before, as that has another account as this window's.
@@ -73,14 +85,67 @@ async function describe() {
     !Object.keys(known).length && "Start Herrick.AI to see what's left."].filter(Boolean).join("\n\n");
 }
 
-// Uses an account from now on, in the sessions open here too. Those still working stay on theirs.
+// Uses an account from now on, in the sessions open here too. What's still working moves once it's done.
 async function switchTo(account) {
   const isOther = account !== current();
   if (isOther) use(account);
   await Promise.all([...behind().filter(isAtRest).map(session => move(session.sessionId, session.account, account)),
     isOther && refresh()]);
-  if (behind().length) vscode.window.showInformationMessage("What's still working here stays on its account for now. "
-    + `Once it's done, click “Claude: ${account}” to move it too.`);
+  if (behind().some(session => !isIdle(session)))
+    vscode.window.showInformationMessage(`What's still working here moves to ${account} once it's done.`);
+  await follow();
+}
+
+// The sessions that still have to move. They're kept with the window, as it can close or reload before that.
+const waiting = () => context.workspaceState.get("waiting") ?? [];
+
+// Those of them whose process is from before the window reloaded, and takes a moment to end.
+const ending = () => waiting().filter(({ pid }) => !processOf({ pid }) && sessions().some(session => session.pid === pid));
+
+// Moves each session that was still working when this window's account was chosen, once it's done.
+async function follow() {
+  clearTimeout(timer);
+  const open = sessions().map(({ sessionId }) => sessionId);
+  // One that was closed before that, with its tab or with the whole window, has only its file left to move.
+  waiting().filter(session => !open.includes(session.sessionId) && !processOf(session))
+    .forEach(session => moved.set(session.sessionId, session));
+  await Promise.all(behind().filter(isDone).map(bring));
+  behind().filter(isHeld).forEach(tell);
+  const left = [...behind(), ...ending()].map(({ sessionId, account, name, pid }) => ({ sessionId, account, name, pid }));
+  context.workspaceState.update("waiting", left);
+  // After reading what the processes wrote meanwhile.
+  if (left.length) timer = setTimeout(() => setImmediate(follow), 1000);
+}
+
+// Takes a session along to the account that this window uses now, and says so.
+async function bring(session) {
+  const account = current();
+  try {
+    await move(session.sessionId, session.account, account);
+    if (moved.has(session.sessionId)) vscode.window.showInformationMessage(`Moved to ${account}: ${title(session)}.`);
+  } catch (error) {
+    vscode.window.showErrorMessage(`Could not move ${title(session)} to ${account}: ${error.message}`);
+  }
+}
+
+// Says once what a session still waits for, as that can be a server, which never ends by itself. VS Code shows only the
+// first line of a notice that has no button.
+async function tell(session) {
+  const known = said.get(processOf(session));
+  if (known.toldAt >= chosenAt) return;
+  known.toldAt = Date.now();
+  const choice = await vscode.window.showInformationMessage(`${title(session)} still runs something in the background: `
+    + `${known.tasks.map(({ description }) => description).join(", ")}. It moves to ${current()} once that's done.`,
+    "Stop it and move now");
+  if (choice) moveNow(session);
+}
+
+// Moves a session without waiting for what it runs in the background, which that stops. If it's at work again meanwhile, it
+// moves after that turn.
+async function moveNow(session) {
+  const known = said.get(processOf(session));
+  if (known) Object.assign(known, { forcedAt: Date.now(), movesFrom: 0 });
+  await follow();
 }
 
 // Claude Code goes on showing the account from before until this setting of its own changes, so it does, for a moment.
@@ -95,19 +160,24 @@ async function refresh() {
 // Opens a session on an account, which the window then uses too.
 async function open(session, from, account) {
   const running = sessions().find(({ sessionId }) => sessionId === session);
-  if (running && from !== account && !(processOf(running) && isAtRest(running))) {
-    vscode.window.showWarningMessage(`Still running on ${running.account}. Close “${running.name}” first.`);
+  if (running && from !== account && !processOf(running)) {
+    vscode.window.showWarningMessage(`Still running on ${running.account}. Close ${title(running)} first.`);
     return;
   }
   await switchTo(account);
-  if (from !== account) await move(session, from, account);
+  // One that's still working here moves once it's done, so this only brings its tab to the front.
+  if (from !== account && !behind().some(({ sessionId }) => sessionId === session)) await move(session, from, account);
   await vscode.commands.executeCommand("claude-vscode.editor.open", session);
 }
 
 // Moves a session to another account, unless it has moved already. A session is a file in its account's folder.
 async function move(session, from, account) {
   const running = sessions().find(({ sessionId, account }) => sessionId === session && account === from);
-  if (running) await end(running);
+  const { name } = running ?? moved.get(session) ?? {};
+  // Only once, as it takes a moment, in which it can be asked for again.
+  if (running) await ((said.get(processOf(running)) ?? {}).ending ??= end(running));
+  // From an earlier move.
+  if (moved.get(session)?.account === from) moved.delete(session);
   const file = list(path.join(accounts()[from], "projects")).map(project => path.join(project, `${session}.jsonl`))
     .find(file => fs.existsSync(file));
   if (!file) return;
@@ -117,6 +187,7 @@ async function move(session, from, account) {
   // An older copy can be there, as the Multi-Account Switcher extension made them. It's kept beside this one.
   if (fs.existsSync(to)) fs.renameSync(to, `${to}.${Date.now()}.old`);
   fs.renameSync(file, to);
+  moved.set(session, { sessionId: session, account, name });
   // Its helpers' transcripts, its large outputs, and the file versions that rewinding goes back to. They're copied, as the
   // conversation can name them by their path.
   for (const extra of [path.join(project, session), path.join("file-history", session)]) {
@@ -126,7 +197,7 @@ async function move(session, from, account) {
 }
 
 // The process of a session that this window runs. It's here, as Claude Code's extension started it in this same process.
-const processOf = ({ pid }) => process._getActiveHandles().find(handle => handle.pid === pid);
+const processOf = ({ pid }) => pid && process._getActiveHandles().find(handle => handle.pid === pid);
 
 // Ends a session's process as Claude Code's extension does when VS Code closes: by asking it to. It then stops what it runs
 // in the background, and removes its own files. After a turn that failed, such as at the plan's limit, it exits with an
@@ -151,11 +222,67 @@ function isRunning(pid) {
   try { return process.kill(pid, 0); } catch { return false; }
 }
 
-// Neither working nor waiting for you to answer.
-const isAtRest = ({ status }) => status !== "busy" && status !== "waiting";
+// Reads along with what Claude Code and its extension write to each other. A listener on the stream would set it going before
+// that extension listens, which would then miss the start.
+function listen(started) {
+  const { spawnargs, stdin, stdout } = started;
+  if (!stdin || !stdout || !/stream-json/.test(spawnargs?.join(" "))) return;
+  const known = { tasks: [] }, copy = new PassThrough(), { write } = stdin, { emit } = stdout;
+  said.set(started, known);
+  // One that moved goes on, so it's found by its process again.
+  moved.delete(spawnargs.join(" ").match(/--resume[= ](\S+)/)?.[1]);
+  stdin.write = (data, ...args) => {
+    if (/"type":"user"/.test(data)) known.changedAt = Date.now();
+    return write.call(stdin, data, ...args);
+  };
+  stdout.emit = (event, ...args) => {
+    if (event === "data") copy.write(args[0]);
+    return emit.call(stdout, event, ...args);
+  };
+  readline.createInterface({ input: copy }).on("line", line => {
+    if (!/"(background_tasks_changed|result|prompt_suggestion)"/.test(line)) return;
+    try {
+      const { type, subtype, tasks, is_error } = JSON.parse(line);
+      // All of them again, after every change. The ambient ones are Claude Code's own.
+      if (subtype === "background_tasks_changed")
+        Object.assign(known, { tasks: tasks.filter(({ ambient }) => !ambient), changedAt: Date.now() });
+      // The reply that Claude suggests for the prompt box comes a few seconds after a turn, unless that failed.
+      if (type === "result") known.movesFrom = is_error ? 0 : Date.now() + 10_000;
+      if (type === "prompt_suggestion") known.movesFrom = 0;
+      setImmediate(follow);
+    } catch { /* The rest of a line, from a process that ran before this extension did. */ }
+  });
+}
 
-// The sessions that this window runs on another account than the one it uses now.
-const behind = () => sessions().filter(session => session.account !== current() && processOf(session));
+const title = ({ name }) => `“${name ?? "Untitled"}”`;
+
+// Neither working nor waiting for you to answer, for 2 seconds now. When you write, or when something ended in the background,
+// which Claude hears of, a turn begins. Its file says so only a moment later, and moving it before that would cut the turn off.
+function isIdle(session) {
+  const changedAt = Math.max(session.statusUpdatedAt ?? 0, said.get(processOf(session))?.changedAt ?? 0);
+  return session.status !== "busy" && session.status !== "waiting" && Date.now() > changedAt + 2000;
+}
+
+// Only waiting for what it runs in the background, which moving it would stop.
+function isHeld(session) {
+  const known = said.get(processOf(session));
+  return isIdle(session) && !!known?.tasks.length && !(known.forcedAt >= chosenAt);
+}
+
+const isAtRest = session => isIdle(session) && !isHeld(session);
+
+function isDone(session) {
+  const known = said.get(processOf(session));
+  return isAtRest(session) && !known?.ending && !(Date.now() < known?.movesFrom);
+}
+
+// The sessions open here that are on another account than the one this window uses now: those it runs, and those that moved
+// and don't run yet.
+function behind() {
+  const running = sessions();
+  const resting = [...moved.values()].filter(({ sessionId }) => !running.some(session => session.sessionId === sessionId));
+  return [...running.filter(processOf), ...resting].filter(({ account }) => account !== current());
+}
 
 // The sessions running in this window's folder. Each has a file meanwhile, which a power cut can leave behind damaged.
 function sessions() {
@@ -193,8 +320,8 @@ function signIn(account) {
   });
 }
 
-// Moving the sessions that were still working when this window's account was chosen, once they're done. Then the other
-// accounts, each with what Herrick.AI says is left on it, and the way to add one.
+// Moving the sessions that only wait for what they run in the background. Then the other accounts, each with what
+// Herrick.AI says is left on it, and the way to add one.
 async function choices() {
   const known = await plans();
   const others = Object.keys(accounts()).filter(account => account !== current()).map(account => {
@@ -204,14 +331,14 @@ async function choices() {
       isSame && "the same login as now", ...limits(plan).map(limit => `${limit.name} ${Math.round(limit.remaining)}% left`)]
       .filter(Boolean).join(" · ") };
   });
-  const rest = behind().some(isAtRest) ? [{ label: `Move the other open sessions to ${current()} too`,
-    run: () => switchTo(current()) }] : [];
-  return [...rest, ...others, { label: "Add an account…", run: add }];
+  const held = behind().filter(isHeld).map(session => ({ label: `Move ${title(session)} to ${current()} now`,
+    description: "stops what it runs in the background", run: () => moveNow(session) }));
+  return [...held, ...others, { label: "Add an account…", run: add }];
 }
 
 async function pick() {
   const choice = await vscode.window.showQuickPick(choices(), { title: `This window uses the Claude account ${current()}`,
-    placeHolder: "The sessions open here go on with the one you choose, except what's still working." });
+    placeHolder: "The sessions open here go on with the one you choose. What's still working moves once it's done." });
   await choice?.run();
 }
 
@@ -224,13 +351,22 @@ function handleUri(uri) {
 
 exports.activate = extension => {
   context = extension;
+  const onStart = ({ process: started }) => started.once("spawn", () => listen(started));
+  diagnostics.subscribe("child_process", onStart);
+  process._getActiveHandles().forEach(listen);
   status = vscode.window.createStatusBarItem("account", vscode.StatusBarAlignment.Left);
   status.name = "Claude account of this window";
   status.command = "herrick-ai.switchAccount";
   const saved = context.workspaceState.get("account");
   use(Object.hasOwn(accounts(), saved) ? saved : current());
+  // Claude Code's extension looks for the sessions of its tabs right after this, so what's left has to move first. After a
+  // reload that's possible once its process has ended.
+  const left = ending(), clock = new Int32Array(new SharedArrayBuffer(4));
+  for (let i = 0; i < 30 && left.some(({ pid }) => isRunning(pid)); i++) Atomics.wait(clock, 0, 0, 100);
+  follow();
   status.show();
   context.subscriptions.push(status, vscode.commands.registerCommand("herrick-ai.switchAccount", pick),
     vscode.window.registerUriHandler({ handleUri }),
-    vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) describe(); }));
+    vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) describe(); }),
+    { dispose: () => { diagnostics.unsubscribe("child_process", onStart); clearTimeout(timer); } });
 };
