@@ -109,6 +109,19 @@
 </style>
 </head>
 <body>
+<!-- What's before the cards' titles, by what it shows. herrick.css has the lines. -->
+<svg style="display: none">
+  <symbol id="icon-bars" viewBox="0 0 16 16"><path d="M3 13.5V9M8 13.5v-11M13 13.5V6"/></symbol>
+  <symbol id="icon-dashes" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" stroke-dasharray="2.4 2.51"/></symbol>
+  <symbol id="icon-gauge" viewBox="0 0 16 16"><path d="M3.2 12.75a6.25 6.25 0 1 1 9.6 0M8 9l2.75-3.25"/></symbol>
+  <symbol id="icon-grid" viewBox="0 0 16 16"><rect x="2" y="2" width="4.75" height="4.75" rx="1.25"/><rect x="9.25" y="2" width="4.75" height="4.75" rx="1.25"/><rect x="2" y="9.25" width="4.75" height="4.75" rx="1.25"/><rect x="9.25" y="9.25" width="4.75" height="4.75" rx="1.25"/></symbol>
+  <symbol id="icon-lens" viewBox="0 0 16 16"><circle cx="7" cy="7" r="5"/><path d="m10.75 10.75 3.5 3.5"/></symbol>
+  <symbol id="icon-pin" viewBox="0 0 16 16"><path d="M9.5 1.75 14.25 6.5l-1.5.5L10 9.75 9.5 13 3 6.5 6.25 6 9 3.25zM6 10l-4 4"/></symbol>
+  <symbol id="icon-plug" viewBox="0 0 16 16"><path d="M5.5 1.5v3.25M10.5 1.5v3.25M3.5 4.75h9V7a4.5 4.5 0 0 1-9 0zM8 11.5v3"/></symbol>
+  <symbol id="icon-pulse" viewBox="0 0 16 16"><path d="M1.5 8h2.75L6.5 2.5l3 11L11.75 8h2.75"/></symbol>
+  <symbol id="icon-speech" viewBox="0 0 16 16"><path d="M3.5 2.25h9A1.5 1.5 0 0 1 14 3.75v6a1.5 1.5 0 0 1-1.5 1.5H8.25L5 14v-2.75H3.5A1.5 1.5 0 0 1 2 9.75v-6a1.5 1.5 0 0 1 1.5-1.5z"/></symbol>
+  <symbol id="icon-window" viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="M1.5 6h13"/></symbol>
+</svg>
 <header>
   <a class="brand" href="/"><img src="favicon.svg" alt="" width="24" height="24">Herrick.AI</a>
   <nav>
@@ -131,7 +144,7 @@
     <div id="lists">
       <section class="card">
         <div class="head">
-          <h2>Plan allowance left</h2>
+          <h2><svg aria-hidden="true"><use href="#icon-gauge"/></svg>Plan allowance left</h2>
           <span class="freshness muted" id="plans-checked"></span>
           <button type="button" class="icon" id="refresh-plans" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 1 1 12 4.2l1.8 1.9M14 2.6v3.6h-3.6"/></svg></button>
         </div>
@@ -142,7 +155,7 @@
       <div id="unfinished"></div>
       <section class="card">
         <div class="head">
-          <h2>Sessions</h2>
+          <h2><svg aria-hidden="true"><use href="#icon-speech"/></svg>Sessions</h2>
           <div class="pick-one" role="group" aria-label="Group by">
             <button type="button" data-group="folder">By folder</button>
             <button type="button" data-group="time">By time</button>
@@ -162,7 +175,7 @@
     <h1 class="sr-only">Usage</h1>
     <section class="card">
       <div class="head">
-        <h2>Connections</h2>
+        <h2><svg aria-hidden="true"><use href="#icon-plug"/></svg>Connections</h2>
         <span class="freshness muted" id="checked"></span>
         <button type="button" class="icon" id="refresh-connections" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.2 9.8A5.5 5.5 0 1 1 12 4.2l1.8 1.9M14 2.6v3.6h-3.6"/></svg></button>
       </div>
@@ -171,31 +184,31 @@
     </section>
 
     <section class="card">
-      <h2 id="usage-title">Usage</h2>
+      <h2><svg aria-hidden="true"><use href="#icon-pulse"/></svg><span id="usage-title">Usage</span></h2>
       <div class="side-by-side" id="tiles"></div>
     </section>
 
     <section class="card">
-      <h2>By app</h2>
+      <h2><svg aria-hidden="true"><use href="#icon-grid"/></svg>By app</h2>
       <div class="table-wrap" id="apps"></div>
     </section>
 
     <section class="card">
-      <h2>Answers by connection</h2>
+      <h2><svg aria-hidden="true"><use href="#icon-bars"/></svg>Answers by connection</h2>
       <div class="legend" id="answers-legend"></div>
       <div class="plot" id="answers"></div>
       <details><summary>Show as a table</summary><div class="table-wrap" id="answers-table"></div></details>
     </section>
 
     <section class="card">
-      <h2>Plan allowance left</h2>
+      <h2><svg aria-hidden="true"><use href="#icon-gauge"/></svg>Plan allowance left</h2>
       <p class="muted small">A plan limits use over more than one window at once, such as 5 hours and 7 days, so each window has a chart of its own. A connection waits when any of its windows runs out. Codex, Copilot, Gemini and Grok are checked every few minutes; Claude Code reports with each answer.</p>
       <div class="legend" id="allowance-legend"></div>
       <div id="allowance"></div>
     </section>
 
     <section class="card">
-      <h2>By connection</h2>
+      <h2><svg aria-hidden="true"><use href="#icon-plug"/></svg>By connection</h2>
       <div class="table-wrap" id="breakdown"></div>
     </section>
   </div>
@@ -241,6 +254,13 @@ function svg(tag, attrs, parent, text) {
   if (text != null) node.textContent = text;
   parent?.append(node);
   return node;
+}
+
+// A card's title, with an icon of what's in it.
+function heading(icon, text) {
+  const drawn = svg('svg', { 'aria-hidden': true });
+  svg('use', { href: `#icon-${icon}` }, drawn);
+  return el('h2', {}, drawn, text);
 }
 
 // ---- Formatting ----
@@ -734,18 +754,19 @@ function renderSessions() {
       const text = [s.title, s.tool, s.account, s.model, s.folder, s.workingIn, s.asked, s.answer].join(' ').toLowerCase();
       return words.every(word => text.includes(word));
     });
-    $('found').replaceChildren(sessionCard('Search results', found, true), ...missing);
+    $('found').replaceChildren(sessionCard('lens', 'Search results', found, true), ...missing);
     return;
   }
-  const show = (id, ...card) => $(id).replaceChildren(...(card[1].length ? [sessionCard(...card)] : []));
-  show('pinned', 'Pinned', sessions.filter(isPinned));
+  const show = (id, icon, title, list, withDone) =>
+    $(id).replaceChildren(...(list.length ? [sessionCard(icon, title, list, withDone)] : []));
+  show('pinned', 'pin', 'Pinned', sessions.filter(isPinned));
   const others = sessions.filter(s => !isPinned(s));
   // Those that need you go first.
   const open = others.filter(isOpen).sort((a, b) => isUnfinished(b) - isUnfinished(a));
   $('open').replaceChildren(...(open.length ? [openCard(open)] : []));
   // Right after a search, the ones from before the period are still here.
   const recent = others.filter(s => !isOpen(s) && Date.now() - new Date(s.lastActive) < state.days * 24 * HOUR);
-  show('unfinished', 'Unfinished', recent.filter(isUnfinished), true);
+  show('unfinished', 'dashes', 'Unfinished', recent.filter(isUnfinished), true);
   const rest = recent.filter(s => !isUnfinished(s));
   const done = rest.length > 1 && doneButton(rest);
   $('done').replaceChildren(...(done ? [done, divider()] : []));
@@ -782,7 +803,7 @@ const sessionCount = list => `${list.length} ${list.length === 1 ? 'session' : '
 // What's open in each folder, as that's what a VS Code window has open. The folder of the session that comes first is first.
 function openCard(list) {
   const folders = [...Map.groupBy(list, folderKey).values()];
-  return el('section', { class: 'card' }, el('div', { class: 'head' }, el('h2', {}, 'Open now')),
+  return el('section', { class: 'card' }, el('div', { class: 'head' }, heading('window', 'Open now')),
     el('div', { class: 'rows' }, ...folders.map(sessions => el('section', { class: 'folder' },
       el('div', { class: 'head' }, el('h3', {}, folderName(sessions[0])), el('span', { class: 'path muted small' }, sessions[0].folder),
         el('span', { class: 'muted small' }, sessionCount(sessions))),
@@ -790,8 +811,8 @@ function openCard(list) {
 }
 
 // Sessions in full, in a card of their own.
-function sessionCard(title, list, withDone) {
-  return el('section', { class: 'card' }, el('div', { class: 'head' }, el('h2', {}, title), withDone && list.length > 1 && doneButton(list)),
+function sessionCard(icon, title, list, withDone) {
+  return el('section', { class: 'card' }, el('div', { class: 'head' }, heading(icon, title), withDone && list.length > 1 && doneButton(list)),
     list.length ? el('div', { class: 'rows' }, ...list.map(s => session(s, true, s.folder)))
       : el('p', { class: 'muted', id: 'none' }, 'No sessions found.'));
 }
