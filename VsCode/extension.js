@@ -16,9 +16,9 @@ let context, status, timer, chosenAt;
 // and when it can move.
 const said = new WeakMap();
 
-// The sessions that moved, by their id, each with the account it's on now. They have no process until your next message, so
-// this is how they're found if you choose another account before that.
-const moved = new Map();
+// The sessions open in this window, by their id, each with its account, its name and the process it has here. After a reload, a
+// tab has none until you click it, and a session that moved has none until your next message. So this is kept with the window.
+const tabs = new Map(), keep = () => context?.workspaceState.update("tabs", [...tabs.values()]);
 
 const list = folder => fs.existsSync(folder) ? fs.readdirSync(folder).map(name => path.join(folder, name)) : [];
 
@@ -87,6 +87,8 @@ async function describe() {
 
 // Uses an account from now on, in the sessions open here too. What's still working moves once it's done.
 async function switchTo(account) {
+  // First, as one whose tab was just closed stays where it is.
+  note();
   const isOther = account !== current();
   if (isOther) use(account);
   await Promise.all([...behind().filter(isAtRest).map(session => move(session.sessionId, session.account, account)),
@@ -96,33 +98,58 @@ async function switchTo(account) {
   await follow();
 }
 
-// The sessions that still have to move. They're kept with the window, as it can close or reload before that.
-const waiting = () => context.workspaceState.get("waiting") ?? [];
-
-// Those of them whose process is from before the window reloaded, and takes a moment to end.
-const ending = () => waiting().filter(({ pid }) => !processOf({ pid }) && sessions().some(session => session.pid === pid));
-
 // Moves each session that was still working when this window's account was chosen, once it's done.
 async function follow() {
   clearTimeout(timer);
-  const open = sessions().map(({ sessionId }) => sessionId);
-  // One that was closed before that, with its tab or with the whole window, has only its file left to move.
-  waiting().filter(session => !open.includes(session.sessionId) && !processOf(session))
-    .forEach(session => moved.set(session.sessionId, session));
+  // Not once the window closes, which ends the processes too.
+  if (!context) return;
   await Promise.all(behind().filter(isDone).map(bring));
   behind().filter(isHeld).forEach(tell);
-  const left = [...behind(), ...ending()].map(({ sessionId, account, name, pid }) => ({ sessionId, account, name, pid }));
-  context.workspaceState.update("waiting", left);
-  // After reading what the processes wrote meanwhile.
-  if (left.length) timer = setTimeout(() => setImmediate(follow), 1000);
+  note();
+  const used = current();
+  if ([...tabs.values()].some(({ account }) => account !== used)) timer = later(1000);
+}
+
+// Follows up after that many milliseconds, but not before reading what the processes wrote meanwhile.
+const later = time => setTimeout(() => setImmediate(follow), time);
+
+// Notes which sessions are open here. After /clear, a process goes on with another one.
+function note() {
+  const running = sessions().filter(processOf), folders = accounts();
+  for (const [id, { pid }] of tabs) if (running.some(session => session.pid === pid)) tabs.delete(id);
+  for (const { sessionId, account, name, pid } of running) tabs.set(sessionId, { sessionId, account, name, pid });
+  for (const [id, tab] of tabs) if (isClosed(tab) || !Object.hasOwn(folders, tab.account)) tabs.delete(id);
+  keep();
+}
+
+// What Claude Code's tabs show, but for those without a message yet: the session's name, cut short if it's long, and with
+// spaces after it if another tab shows the same.
+const labels = shown => shown.filter(({ input }) => input?.viewType?.includes("claudeVSCodePanel"))
+  .map(({ label }) => label.trim()).filter(label => label !== "Claude Code");
+const openLabels = () => labels(vscode.window.tabGroups.all.flatMap(group => group.tabs));
+const shows = (label, { name = "" }) => label.endsWith("…") ? name.startsWith(label.slice(0, -1)) : label === name;
+
+// Whether a session's tab was closed, which ended its process. Claude Code also ends some itself, such as after a new sign-in.
+// Then a tab still shows the session's name, or one that isn't known here. A session on another account has to move first.
+function isClosed(tab) {
+  if (!tab.pid || processOf(tab) || tab.account !== current()) return false;
+  return !openLabels().some(label => shows(label, tab) || ![...tabs.values()].some(other => shows(label, other)));
+}
+
+// Forgets a session that had no process when its tab was closed, as nothing ends then.
+function forget({ closed }) {
+  const open = openLabels(), gone = labels(closed);
+  for (const [id, tab] of tabs)
+    if (!processOf(tab) && gone.some(label => shows(label, tab)) && !open.some(label => shows(label, tab))) tabs.delete(id);
+  if (gone.length) note();
 }
 
 // Takes a session along to the account that this window uses now, and says so.
 async function bring(session) {
   const account = current();
   try {
-    await move(session.sessionId, session.account, account);
-    if (moved.has(session.sessionId)) vscode.window.showInformationMessage(`Moved to ${account}: ${title(session)}.`);
+    if (await move(session.sessionId, session.account, account))
+      vscode.window.showInformationMessage(`Moved to ${account}: ${title(session)}.`);
   } catch (error) {
     vscode.window.showErrorMessage(`Could not move ${title(session)} to ${account}: ${error.message}`);
   }
@@ -173,27 +200,29 @@ async function open(session, from, account) {
 // Moves a session to another account, unless it has moved already. A session is a file in its account's folder.
 async function move(session, from, account) {
   const running = sessions().find(({ sessionId, account }) => sessionId === session && account === from);
-  const { name } = running ?? moved.get(session) ?? {};
+  const tab = running ? { name: running.name } : tabs.get(session);
   // Only once, as it takes a moment, in which it can be asked for again.
   if (running) await ((said.get(processOf(running)) ?? {}).ending ??= end(running));
-  // From an earlier move.
-  if (moved.get(session)?.account === from) moved.delete(session);
+  // Nor again and again if it can't move.
+  if (tabs.get(session)?.account === from) tabs.delete(session);
   const file = list(path.join(accounts()[from], "projects")).map(project => path.join(project, `${session}.jsonl`))
     .find(file => fs.existsSync(file));
-  if (!file) return;
+  if (!file) return false;
   const project = path.join("projects", path.basename(path.dirname(file)));
   const to = path.join(accounts()[account], project, path.basename(file));
   fs.mkdirSync(path.dirname(to), { recursive: true });
   // An older copy can be there, as the Multi-Account Switcher extension made them. It's kept beside this one.
   if (fs.existsSync(to)) fs.renameSync(to, `${to}.${Date.now()}.old`);
   fs.renameSync(file, to);
-  moved.set(session, { sessionId: session, account, name });
+  tabs.set(session, { ...tab, sessionId: session, account });
+  keep();
   // Its helpers' transcripts, its large outputs, and the file versions that rewinding goes back to. They're copied, as the
   // conversation can name them by their path.
   for (const extra of [path.join(project, session), path.join("file-history", session)]) {
     const source = path.join(accounts()[from], extra);
     if (fs.existsSync(source)) await fs.promises.cp(source, path.join(accounts()[account], extra), { recursive: true });
   }
+  return true;
 }
 
 // The process of a session that this window runs. It's here, as Claude Code's extension started it in this same process.
@@ -229,8 +258,12 @@ function listen(started) {
   if (!stdin || !stdout || !/stream-json/.test(spawnargs?.join(" "))) return;
   const known = { tasks: [] }, copy = new PassThrough(), { write } = stdin, { emit } = stdout;
   said.set(started, known);
-  // One that moved goes on, so it's found by its process again.
-  moved.delete(spawnargs.join(" ").match(/--resume[= ](\S+)/)?.[1]);
+  // It goes on, so it mustn't move until it has a file again.
+  const [, session] = spawnargs.join(" ").match(/--resume[= ](\S+)/) ?? [];
+  if (session) tabs.set(session, { sessionId: session, account: current(), ...tabs.get(session), pid: started.pid });
+  // By then its file says which session it runs. And once it ended, whether its tab is gone too.
+  later(2000);
+  started.once("exit", () => later(1000));
   stdin.write = (data, ...args) => {
     if (/"type":"user"/.test(data)) known.changedAt = Date.now();
     return write.call(stdin, data, ...args);
@@ -276,11 +309,11 @@ function isDone(session) {
   return isAtRest(session) && !known?.ending && !(Date.now() < known?.movesFrom);
 }
 
-// The sessions open here that are on another account than the one this window uses now: those it runs, and those that moved
-// and don't run yet.
+// The sessions open here that are on another account than the one this window uses now. One without a process here can still
+// run elsewhere, such as in a terminal.
 function behind() {
   const running = sessions();
-  const resting = [...moved.values()].filter(({ sessionId }) => !running.some(session => session.sessionId === sessionId));
+  const resting = [...tabs.values()].filter(tab => !processOf(tab) && !running.some(({ sessionId }) => sessionId === tab.sessionId));
   return [...running.filter(processOf), ...resting].filter(({ account }) => account !== current());
 }
 
@@ -359,14 +392,19 @@ exports.activate = extension => {
   status.command = "herrick-ai.switchAccount";
   const saved = context.workspaceState.get("account");
   use(Object.hasOwn(accounts(), saved) ? saved : current());
+  for (const tab of context.workspaceState.get("tabs") ?? []) tabs.set(tab.sessionId, tab);
   // Claude Code's extension looks for the sessions of its tabs right after this, so what's left has to move first. After a
   // reload that's possible once its process has ended.
-  const left = ending(), clock = new Int32Array(new SharedArrayBuffer(4));
+  const left = sessions().filter(({ sessionId, account, pid }) => account !== current() && tabs.get(sessionId)?.pid === pid);
+  const clock = new Int32Array(new SharedArrayBuffer(4));
   for (let i = 0; i < 30 && left.some(({ pid }) => isRunning(pid)); i++) Atomics.wait(clock, 0, 0, 100);
+  tabs.forEach(tab => delete tab.pid);
+  note();
   follow();
   status.show();
   context.subscriptions.push(status, vscode.commands.registerCommand("herrick-ai.switchAccount", pick),
     vscode.window.registerUriHandler({ handleUri }),
     vscode.window.onDidChangeWindowState(({ focused }) => { if (focused) describe(); }),
-    { dispose: () => { diagnostics.unsubscribe("child_process", onStart); clearTimeout(timer); } });
+    vscode.window.tabGroups.onDidChangeTabs(forget),
+    { dispose: () => { diagnostics.unsubscribe("child_process", onStart); clearTimeout(timer); context = undefined; } });
 };
