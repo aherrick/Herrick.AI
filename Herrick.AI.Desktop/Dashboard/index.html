@@ -234,10 +234,10 @@ if (location.hash === '#sessions') {
   localStorage.setItem('herrick-view', 'sessions');
   history.replaceState(null, '', '/');
 }
-// Every folder starts collapsed, and so do the groups of sessions over a day old.
+// Every group of sessions starts collapsed, by folder and by time.
 const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: localStorage.getItem('herrick-days') ?? '7',
   group: localStorage.getItem('herrick-group') ?? 'folder', data: null, sessions: null, plans: [],
-  expanded: new Set(AGES.filter(([hours]) => hours <= 24).map(([, name]) => name)), opening: null, problem: null };
+  expanded: new Set(), opening: null, problem: null };
 
 // ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
 
