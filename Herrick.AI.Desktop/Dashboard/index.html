@@ -31,6 +31,8 @@
   #plans .state, #connections .state { display: flex; margin: 4px 0 12px; }
   #tiles { --each: 140px; }
   .path { overflow-wrap: anywhere; }
+  /* A card that's closed has its overview in place of everything but its title and how fresh it is. */
+  .card:not(.closed) > .overview, .closed > :not(.head, h2, .overview), .closed > .head > :is(.pick-one, .buttons, button:not(.icon)) { display: none; }
   /* One click selects a whole command. */
   #plans code { display: block; margin-bottom: 12px; padding: 6px 10px; border-radius: 8px; background: var(--wash); font: 12px/1.45 ui-monospace, Consolas, monospace; user-select: all; }
   /* What each limit is called and what's left of it, its bar, and when it's full again. */
@@ -142,7 +144,7 @@
     <h1 class="sr-only">Sessions</h1>
     <div id="found"></div>
     <div id="lists">
-      <section class="card">
+      <section class="card" data-card="plans">
         <div class="head">
           <h2><svg aria-hidden="true"><use href="#icon-gauge"/></svg>Plan allowance left</h2>
           <span class="freshness muted" id="plans-checked"></span>
@@ -153,7 +155,7 @@
       <div id="pinned"></div>
       <div id="open"></div>
       <div id="unfinished"></div>
-      <section class="card">
+      <section class="card" data-card="sessions">
         <div class="head">
           <h2><svg aria-hidden="true"><use href="#icon-speech"/></svg>Sessions</h2>
           <div class="pick-one" role="group" aria-label="Group by">
@@ -173,7 +175,7 @@
 
   <div id="usage" hidden>
     <h1 class="sr-only">Usage</h1>
-    <section class="card">
+    <section class="card" data-card="connections">
       <div class="head">
         <h2><svg aria-hidden="true"><use href="#icon-plug"/></svg>Connections</h2>
         <span class="freshness muted" id="checked"></span>
@@ -183,31 +185,31 @@
       <div class="side-by-side" id="connections"></div>
     </section>
 
-    <section class="card">
+    <section class="card" data-card="usage">
       <h2><svg aria-hidden="true"><use href="#icon-pulse"/></svg><span id="usage-title">Usage</span></h2>
       <div class="side-by-side" id="tiles"></div>
     </section>
 
-    <section class="card">
+    <section class="card" data-card="apps">
       <h2><svg aria-hidden="true"><use href="#icon-grid"/></svg>By app</h2>
       <div class="table-wrap" id="apps"></div>
     </section>
 
-    <section class="card">
+    <section class="card" data-card="answers">
       <h2><svg aria-hidden="true"><use href="#icon-bars"/></svg>Answers by connection</h2>
       <div class="legend" id="answers-legend"></div>
       <div class="plot" id="answers"></div>
       <details><summary>Show as a table</summary><div class="table-wrap" id="answers-table"></div></details>
     </section>
 
-    <section class="card">
+    <section class="card" data-card="allowance">
       <h2><svg aria-hidden="true"><use href="#icon-gauge"/></svg>Plan allowance left</h2>
       <p class="muted small">A plan limits use over more than one window at once, such as 5 hours and 7 days, so each window has a chart of its own. A connection waits when any of its windows runs out. Codex, Copilot, Gemini and Grok are checked every few minutes; Claude Code reports with each answer.</p>
       <div class="legend" id="allowance-legend"></div>
       <div id="allowance"></div>
     </section>
 
-    <section class="card">
+    <section class="card" data-card="breakdown">
       <h2><svg aria-hidden="true"><use href="#icon-plug"/></svg>By connection</h2>
       <div class="table-wrap" id="breakdown"></div>
     </section>
@@ -237,7 +239,7 @@ if (location.hash === '#sessions') {
 // Every group of sessions starts collapsed, by folder and by time.
 const state = { view: localStorage.getItem('herrick-view') ?? 'usage', days: localStorage.getItem('herrick-days') ?? '7',
   group: localStorage.getItem('herrick-group') ?? 'folder', data: null, sessions: null, plans: [],
-  expanded: new Set(), opening: null, problem: null };
+  expanded: new Set(), closed: new Set(JSON.parse(localStorage.getItem('herrick-closed') ?? '[]')), opening: null, problem: null };
 
 // ---- DOM helpers. Every name and value comes from providers or settings, so text is always set as text. ----
 
@@ -263,12 +265,58 @@ function heading(icon, text) {
   return el('h2', {}, drawn, text);
 }
 
+// ---- Cards. A card's title closes it, which leaves an overview of what's on it. It stays that way until it's pressed again. ----
+
+function folding(card, name, ...brief) {
+  const title = card.querySelector('h2'), [icon, ...text] = title.childNodes;
+  const words = el('span'), button = el('button', { type: 'button', class: 'fold' }, icon, words);
+  words.append(...text);
+  title.replaceChildren(button);
+  (title.closest('.head') ?? title).after(el('div', { class: 'overview' }, ...brief));
+  const show = () => {
+    card.classList.toggle('closed', state.closed.has(name));
+    button.ariaExpanded = String(!state.closed.has(name));
+  };
+  button.addEventListener('click', () => {
+    if (!state.closed.delete(name)) state.closed.add(name);
+    localStorage.setItem('herrick-closed', JSON.stringify([...state.closed]));
+    show();
+    // A chart takes the width of its place on the page, which it only has while the card is open.
+    if (!state.closed.has(name) && state.data && card.querySelector('.plot')) render();
+  });
+  show();
+  return card;
+}
+
+// What matters most on one of the cards that are always there.
+const overview = (name, ...parts) => document.querySelector(`[data-card="${name}"] > .overview`)
+  .replaceChildren(...parts.filter(Boolean).map(part => typeof part === 'string' ? el('span', { class: 'muted' }, part) : part));
+
+// "2 available", for each way that things are doing. Each is a kind, a mark and the words for it.
+const tally = looks => [...Map.groupBy(looks, ([, , text]) => text).values()]
+  .map(same => badge(same[0][0], same[0][1], `${same.length} ${same[0][2].charAt(0).toLowerCase()}${same[0][2].slice(1)}`));
+
+// What's left of the limit that a plan reaches first. One for a single model, such as 7-day opus, doesn't stop the others.
+function tightest(name, limits) {
+  const isForOneModel = l => /^\d+-\w+ /.test(l.name);
+  const shares = limits.filter(l => l.unit === 'Percent')
+    .sort((a, b) => isForOneModel(a) - isForOneModel(b) || a.remaining - b.remaining);
+  if (!shares.length) return null;
+  const left = Math.max(0, Math.min(100, shares[0].remaining));
+  return el('span', {}, el('span', { class: 'muted' }, `${name} `),
+    el('span', { class: `left ${lookOf(left)}` }, `${percent(left)} left`), el('span', { class: 'muted' }, ` (${shares[0].name})`));
+}
+
+// The one with the most, or null when there's none.
+const most = (list, key) => list.reduce((top, item) => item[key] > (top?.[key] ?? 0) ? item : top, null);
+
 // ---- Formatting ----
 
 const whole = new Intl.NumberFormat();
 const compact = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 });
 // Unreported numbers stay unknown rather than showing as zero.
 const count = n => n == null ? '–' : n < 10000 ? whole.format(n) : compact.format(n);
+const plural = (n, one) => `${count(n)} ${one}${n === 1 ? '' : 's'}`;
 const usd = n => n == null ? '–' : n === 0 ? '$0.00' : n < 0.01 ? '<$0.01'
   : n.toLocaleString(undefined, { style: 'currency', currency: 'USD' });
 const percent = n => n > 0 && n < 1 ? '<1%' : `${Math.round(n)}%`;
@@ -361,13 +409,17 @@ function timeTicks(from, to, width) {
 function renderConnections(data, colors) {
   const box = $('connections');
   if (!data.connections.length) {
-    box.replaceChildren(el('p', { class: 'muted' }, data.checkedAt ? 'No app has sent a prompt since the Desktop started.' : 'Checking allowances…'));
+    const none = data.checkedAt ? 'No app has sent a prompt since the Desktop started.' : 'Checking allowances…';
+    box.replaceChildren(el('p', { class: 'muted' }, none));
+    overview('connections', none);
     return;
   }
+  const look = c => c.status === 'available' ? ['good', '✓', 'Available']
+    : ['pay-as-you-go not allowed', 'key unavailable'].includes(c.status) ? ['off', '–', sentence(c.status)]
+    : ['warning', '!', sentence(c.status) + (c.retryAt ? ` until ${when(c.retryAt)}` : '')];
+  overview('connections', ...tally(data.connections.map(look)));
   box.replaceChildren(...data.connections.map(c => {
-    const [kind, mark, text] = c.status === 'available' ? ['good', '✓', 'Available']
-      : ['pay-as-you-go not allowed', 'key unavailable'].includes(c.status) ? ['off', '–', sentence(c.status)]
-      : ['warning', '!', sentence(c.status) + (c.retryAt ? ` until ${when(c.retryAt)}` : '')];
+    const [kind, mark, text] = look(c);
     return el('article', {},
       el('div', { class: 'row-name' }, el('span', { class: 'key rect', style: `background:${colors.get(c.id).color}` }), el('strong', {}, c.id)),
       // An account with a home goes by its folder's name, which is in the id.
@@ -387,9 +439,12 @@ function renderConnections(data, colors) {
 const badge = (kind, mark, text) =>
   el('div', { class: 'state' }, el('span', { class: `badge ${kind}`, 'aria-hidden': 'true' }, mark), el('span', {}, text));
 
-// How much is left, and a bar of its share in percent. Once that's low, both have a color that says so.
+// Once the share in percent that's left is low, it has a color that says so.
+const lookOf = share => share <= 0 ? 'critical' : share <= 20 ? 'warning' : '';
+
+// How much is left, and a bar of its share in percent.
 function bar(share, left, label) {
-  const look = share <= 0 ? 'critical' : share <= 20 ? 'warning' : '';
+  const look = lookOf(share);
   return [el('span', { class: `left ${look}` }, `${left} left`),
     el('span', { class: `meter ${look}`, role: 'meter', 'aria-valuemin': 0, 'aria-valuemax': 100,
       'aria-valuenow': Math.round(share), 'aria-label': label }, el('span', { style: `width:${share}%` }))];
@@ -463,6 +518,8 @@ function renderTiles(data) {
       `${tokens(input)} in · ${tokens(output)} out`),
     tile('Billed', usd(sum('costUsd')), 'Pay-as-you-go, at list prices where not reported'),
     tile('API-equivalent value', usd(sum('apiEquivalentUsd')), 'Covered by plans, where known'));
+  overview('usage', plural(sent, 'prompt'), sent > 0 && `${percent(100 * answered / sent)} answered`,
+    sum('costUsd') != null && `${usd(sum('costUsd'))} billed`);
 }
 
 // ---- Per-app table ----
@@ -473,6 +530,9 @@ function renderApps(data) {
       data.apps.map(a => [a.app ?? 'unnamed', count(a.prompts), count(a.answered), count(a.inputTokens),
         count(a.outputTokens), usd(a.costUsd), usd(a.apiEquivalentUsd)]))
     : el('p', { class: 'muted' }, 'No requests in this period.'));
+  const top = most(data.apps, 'prompts');
+  overview('apps', data.apps.length ? plural(data.apps.length, 'app') : 'No requests in this period.',
+    top && data.apps.length > 1 && `Most prompts from ${top.app ?? 'unnamed'} (${count(top.prompts)})`);
 }
 
 // ---- Answers: stacked columns per hour or day ----
@@ -502,11 +562,16 @@ function renderAnswers(data, colors) {
     legend($('answers-legend'), [], 'rect');
     box.replaceChildren(el('p', { class: 'muted' }, 'No answers in this period.'));
     $('answers-table').replaceChildren();
+    overview('answers', 'No answers in this period.');
     return;
   }
   const list = periods(data);
   const value = (key, name) => values.get(key)?.get(name) ?? 0;
   legend($('answers-legend'), series, 'rect');
+  const totals = series.map(([name]) => ({ name, answers: list.reduce((total, p) => total + value(p.key, name), 0) }));
+  const top = most(totals, 'answers');
+  overview('answers', plural(totals.reduce((total, t) => total + t.answers, 0), 'answer'),
+    top && totals.length > 1 && `Most from ${top.name} (${count(top.answers)})`);
   columns(box, list, series, value);
   $('answers-table').replaceChildren(table(['Period', ...series.map(([name]) => name), 'Total'],
     list.map(p => [p.label, ...series.map(([name]) => count(value(p.key, name))),
@@ -573,6 +638,8 @@ const windowTitle = name => sentence(name) + (windowMinutes(name) < Infinity ? '
 
 function renderAllowance(data, colors) {
   const box = $('allowance');
+  const left = data.connections.map(c => tightest(c.id, c.limits)).filter(Boolean);
+  overview('allowance', ...(left.length ? left : ['No allowance reported yet.']));
   const windows = new Map();
   for (const point of data.allowance) {
     const byConnection = windows.get(point.window) ?? new Map();
@@ -691,6 +758,9 @@ function renderBreakdown(data, colors) {
         count(r.answers), count(r.failures), count(r.skips), count(r.inputTokens), count(r.outputTokens),
         usd(r.costUsd), usd(r.apiEquivalentUsd), seconds(r.averageMs)]))
     : el('p', { class: 'muted' }, 'No attempts in this period.'));
+  const failed = rows.reduce((total, r) => total + r.failures, 0);
+  overview('breakdown', rows.length ? plural(rows.length, 'connection') : 'No attempts in this period.',
+    rows.length > 0 && plural(rows.reduce((total, r) => total + r.answers, 0), 'answer'), failed > 0 && `${count(failed)} failed`);
 }
 
 // ---- Sessions: what's left on each plan, then what every coding agent on this PC was doing, by folder or by time. ----
@@ -716,6 +786,10 @@ function setup(tool) {
 
 function renderPlans({ plans, checkedAt }) {
   $('plans-checked').textContent = `Updated ${when(checkedAt)}`;
+  overview('plans', ...plans.map(p => {
+    const name = [p.tool, p.account].filter(Boolean).join(' '), credits = p.limits.find(l => l.remaining > 0);
+    return tightest(name, p.limits) ?? `${name}: ${credits ? `${count(credits.remaining)} ${credits.name} left` : 'no allowance reported'}`;
+  }));
   $('plans').replaceChildren(...plans.map(p => el('article', {},
     el('div', {}, el('strong', {}, p.tool), ' ', el('span', { class: 'muted' }, p.account)),
     // Without a login there's still a line for it, so that the bars of all the plans line up.
@@ -758,7 +832,7 @@ function renderSessions() {
     return;
   }
   const show = (id, icon, title, list, withDone) =>
-    $(id).replaceChildren(...(list.length ? [sessionCard(icon, title, list, withDone)] : []));
+    $(id).replaceChildren(...(list.length ? [folding(sessionCard(icon, title, list, withDone), id, ...states(list))] : []));
   show('pinned', 'pin', 'Pinned', sessions.filter(isPinned));
   const others = sessions.filter(s => !isPinned(s));
   // Those that need you go first.
@@ -772,9 +846,11 @@ function renderSessions() {
   $('done').replaceChildren(...(done ? [done, divider()] : []));
   const groups = Map.groupBy(rest, s => state.group === 'time'
     ? AGES.find(([hours]) => Date.now() - new Date(s.lastActive) < hours * HOUR)[1] : folderKey(s));
+  const none = sessions.length ? 'No other sessions in this period.' : 'No sessions in this period.';
+  overview('sessions', rest.length ? sessionCount(rest) : none, rest.length > 0 && `Last active ${when(rest[0].lastActive)}`);
   $('groups').replaceChildren(
     ...[...groups].map(([key, list]) => groupRow(key, list)),
-    ...(rest.length ? [] : [el('p', { class: 'muted' }, sessions.length ? 'No other sessions in this period.' : 'No sessions in this period.')]),
+    ...(rest.length ? [] : [el('p', { class: 'muted' }, none)]),
     ...missing);
 }
 
@@ -798,16 +874,17 @@ const statusOf = s => isDone(s) ? 'done' : s.status;
 // A folder goes by its last part. Tools don't agree on the case of a path.
 const folderKey = s => s.folder.toLowerCase();
 const folderName = s => s.folder.split('\\').filter(Boolean).at(-1);
+const states = list => tally(list.map(s => SESSION_STATUS[statusOf(s)]));
 const sessionCount = list => `${list.length} ${list.length === 1 ? 'session' : 'sessions'}`;
 
 // What's open in each folder, as that's what a VS Code window has open. The folder of the session that comes first is first.
 function openCard(list) {
   const folders = [...Map.groupBy(list, folderKey).values()];
-  return el('section', { class: 'card' }, el('div', { class: 'head' }, heading('window', 'Open now')),
+  return folding(el('section', { class: 'card' }, el('div', { class: 'head' }, heading('window', 'Open now')),
     el('div', { class: 'rows' }, ...folders.map(sessions => el('section', { class: 'folder' },
       el('div', { class: 'head' }, el('h3', {}, folderName(sessions[0])), el('span', { class: 'path muted small' }, sessions[0].folder),
         el('span', { class: 'muted small' }, sessionCount(sessions))),
-      el('div', { class: 'rows' }, ...sessions.map(s => session(s, true)))))));
+      el('div', { class: 'rows' }, ...sessions.map(s => session(s, true))))))), 'open', ...states(list));
 }
 
 // Sessions in full, in a card of their own.
@@ -996,6 +1073,7 @@ async function loadPlans(refresh = false) {
   } catch (error) {
     $('plans-checked').textContent = '';
     $('plans').replaceChildren(el('p', { class: 'muted' }, `Could not check the plans: ${error.message}`));
+    overview('plans', `Could not check the plans: ${error.message}`);
   } finally {
     turn(icon, false);
   }
@@ -1007,6 +1085,7 @@ function turn(icon, on) {
   icon.title = icon.ariaLabel = on ? 'Checking…' : 'Refresh';
 }
 
+for (const card of document.querySelectorAll('[data-card]')) folding(card, card.dataset.card);
 for (const choice of ['view', 'days', 'group'])
   for (const button of document.querySelectorAll(`[data-${choice}]`))
     button.addEventListener('click', () => {

@@ -183,6 +183,8 @@ The dashboard's **Sessions** view shows what's left on each plan, and the free r
 
 **Open** goes back to a session in VS Code.
 
+Click a card's title to close it, on either view. It then only shows what matters most on it, such as what's left on each plan, and stays closed until you open it again.
+
 ### Several Claude accounts
 
 The Sessions view shows every Claude account you've signed in to with [a folder of its own](#more-than-one-account), in `~/.claude-accounts/work` or `~/.claude-work`, each with its login, its plan and what's left. The first **Open** then adds Herrick.AI's extension to VS Code, which asks once whether it may open links. The extension shows in the status bar which account a window uses. Point at it for every account's login and what's left, or click it to use another one, without reloading: the sessions open in the window go on with it from your next message. One that's still working, or that runs something in the background, moves by itself once that's done. It takes the place of the Multi-Account Switcher extension, so uninstall that if you have it.

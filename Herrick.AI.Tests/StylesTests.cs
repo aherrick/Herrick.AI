@@ -30,5 +30,15 @@ public sealed class StylesTests
             .Select(match => match.Groups.Values.Skip(1).Single(group => group.Success).Value).Distinct().Order();
     }
 
+    [Fact]
+    public void Every_card_folds()
+    {
+        var page = File.ReadAllText(Path.GetFullPath("../../Herrick.AI.Desktop/Dashboard/index.html", ThisFile()));
+        // Each has a name of its own to be remembered by, and the script says what's on it when it's closed.
+        var names = Regex.Matches(page, "<section class=\"card\"(?: data-card=\"(\\w+)\")?>").Select(card => card.Groups[1].Value).ToList();
+        Assert.Equal(names.Distinct(), names);
+        Assert.All(names, name => Assert.Contains($"overview('{name}', ", page));
+    }
+
     static string ThisFile([CallerFilePath] string path = "") => path;
 }
