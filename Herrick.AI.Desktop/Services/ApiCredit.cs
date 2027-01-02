@@ -15,32 +15,28 @@ sealed record ApiCredit(decimal MonthlyBudget, decimal SpentThisMonth, DateTimeO
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
 
     /// <summary>
-    /// Null for a plan without a credit, or when there's no Admin API key for its organization, in
+    /// Null for a plan without a credit, or when there's no key that can read its organization's costs, in
     /// HERRICK_AI_CLAUDE_ADMIN_KEY for the usual account and HERRICK_AI_CLAUDE_ADMIN_KEY_WORK for the one called work.
     /// </summary>
     public static async Task<ApiCredit?> Read(ClaudeAccount account)
     {
-        var name = "HERRICK_AI_CLAUDE_ADMIN_KEY" + (account.Home == null ? "" : $"_{account.Name.ToUpperInvariant().Replace('-', '_')}");
-        // One that was just set is found without restarting the app.
-        var key = Environment.GetEnvironmentVariable(name) ??
-            Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User);
+        var key = Variable("HERRICK_AI_CLAUDE_ADMIN_KEY", account);
         var login = account.Login;
         // https://platform.claude.com/docs/en/about-claude/api-credits-for-subscribers
         var amount = login?.Plan switch { "Max" => 100, "Ultra" => 200, _ => 0 };
-        if (string.IsNullOrWhiteSpace(key) || amount == 0 || login?.PlanBegan is not { } began)
+        if (key == null || amount == 0 || login?.PlanBegan is not { } began)
         {
             return null;
         }
-        var months = (DateTimeOffset.UtcNow.Year - began.Year) * 12 + DateTimeOffset.UtcNow.Month - began.Month;
-        if (began.AddMonths(months) > DateTimeOffset.UtcNow)
+        var credit = ThisMonth(amount, began, Variable("HERRICK_AI_CLAUDE_API_CREDIT", account), DateTimeOffset.UtcNow);
+        if (credit.Error != null)
         {
-            months--;
+            return credit;
         }
-        var credit = new ApiCredit(amount, 0, began.AddMonths(months), began.AddMonths(months + 1));
 
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/v1/organizations/analytics/cost" +
             $"?group_by[]=product&limit=1000&starting_at={credit.BudgetMonthStart.UtcDateTime:s}Z");
-        request.Headers.Add("x-api-key", key.Trim());
+        request.Headers.Add("x-api-key", key);
         request.Headers.Add("anthropic-version", "2026-10-21");
         request.Headers.Add("anthropic-beta", "analytics-usage-cost-2026-08-24");
         try
@@ -60,5 +56,40 @@ sealed record ApiCredit(decimal MonthlyBudget, decimal SpentThisMonth, DateTimeO
         {
             return credit with { Error = e.Message };
         }
+    }
+
+    /// <summary>The credit's month under way, before anything is spent.</summary>
+    /// <param name="amount">What the plan includes each month.</param>
+    /// <param name="renews">A day it renewed, from when it goes on each month.</param>
+    /// <param name="shown">
+    /// What the Billing page shows when that's something else, as after an upgrade, such as "66.50 until 2027-03-09". From
+    /// that day on, it's the plan's amount again, and renews on that day of the month.
+    /// </param>
+    public static ApiCredit ThisMonth(decimal amount, DateTimeOffset renews, string? shown, DateTimeOffset now)
+    {
+        var first = amount;
+        if (shown != null && !(shown.Split(" until ") is [var dollars, var day] &&
+            decimal.TryParse(dollars, NumberStyles.Number, CultureInfo.InvariantCulture, out first) &&
+            DateTimeOffset.TryParseExact(day, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out renews)))
+        {
+            return new(amount, 0, now, now, $"HERRICK_AI_CLAUDE_API_CREDIT should be like 66.50 until 2027-03-09, not {shown}");
+        }
+        // In the same time zone, as the month can differ between two.
+        now = now.ToOffset(renews.Offset);
+        var months = (now.Year - renews.Year) * 12 + now.Month - renews.Month;
+        if (renews.AddMonths(months) > now)
+        {
+            months--;
+        }
+        return new(months < 0 ? first : amount, 0, renews.AddMonths(months), renews.AddMonths(months + 1));
+    }
+
+    // A variable for this account. One that was just set is found without restarting the app.
+    static string? Variable(string name, ClaudeAccount account)
+    {
+        name += account.Home == null ? "" : $"_{account.Name.ToUpperInvariant().Replace('-', '_')}";
+        var value = Environment.GetEnvironmentVariable(name) ??
+            Environment.GetEnvironmentVariable(name, EnvironmentVariableTarget.User);
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 }
